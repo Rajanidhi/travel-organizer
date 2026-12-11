@@ -1,6 +1,6 @@
 # ============================================================
-#  TRAVEL ORGANIZER v3.3 - the website (what people see).
-#  The "engine" is in core.py
+#  TRAVEL ORGANIZER v4 - the website (new look).
+#  The "engine" is in core.py, the design is in ui.py
 # ============================================================
 import json
 from datetime import datetime, time, timedelta, timezone
@@ -11,8 +11,10 @@ import pydeck as pdk
 import streamlit as st
 
 import core
+import ui
 
 st.set_page_config(page_title="Travel Organizer", page_icon="✈️", layout="wide")
+ui.apply_theme()
 
 CALENDAR_HELP = """
 **Google Calendar (on a computer):**
@@ -33,8 +35,8 @@ def password_gate():
     required = st.secrets.get("APP_PASSWORD", "")
     if not required or st.session_state.get("auth_ok"):
         return True
-    st.title("✈️ Travel Organizer")
-    entered = st.text_input("Enter the app password", type="password")
+    ui.hero("✈️ Travel Organizer", "Please enter the password to continue.")
+    entered = st.text_input("App password", type="password")
     if entered == required:
         st.session_state.auth_ok = True
         st.rerun()
@@ -68,22 +70,9 @@ with st.spinner("📧 Checking the trip inbox for new emails…"):
     inbox_result = auto_check_inbox()
 
 
-# ---------- Small display helpers ----------
+# ---------- Small helpers ----------
 def icon_for(r):
     return core.TYPE_ICONS.get((r.get("type") or "other").lower(), "📌")
-
-
-def summary_lines(r):
-    info = []
-    if r.get("end_date") or r.get("end_time"):
-        info.append(f"**Until:** {r.get('end_date') or ''} {r.get('end_time') or ''}")
-    if r.get("location"):
-        info.append(f"**📍 Where:** {r['location']}")
-    if r.get("provider"):
-        info.append(f"**🏢 Provider:** {r['provider']}")
-    if r.get("confirmation_number"):
-        info.append(f"**🔖 Confirmation:** `{r['confirmation_number']}`")
-    return info
 
 
 def edit_form(r, approve=False):
@@ -126,22 +115,24 @@ def edit_form(r, approve=False):
                 st.rerun()
 
 
-def show_countdown(rows):
+def trip_tiles(rows):
+    """Summary tiles: trip status, next booking, nights without a hotel."""
     now = core.now_local()
     today = now.date()
     dated = [r for r in rows if core.parse_date(r.get("start_date"))]
-    if not dated:
-        return
-    first = min(core.parse_date(r["start_date"]) for r in dated)
-    last = max(core.parse_date(r.get("end_date")) or core.parse_date(r["start_date"]) for r in dated)
-    c1, c2 = st.columns(2)
-    if today < first:
-        n = (first - today).days
-        c1.metric("🛫 Trip starts in", f"{n} day" + ("" if n == 1 else "s"))
-    elif today <= last:
-        c1.metric("🌍 Trip in progress", f"Day {(today - first).days + 1} of {(last - first).days + 1}")
-    else:
-        c1.metric("✅ Trip finished", f"{(today - last).days} day(s) ago")
+    tiles = []
+    if dated:
+        first = min(core.parse_date(r["start_date"]) for r in dated)
+        last = max(core.parse_date(r.get("end_date")) or core.parse_date(r["start_date"])
+                   for r in dated)
+        if today < first:
+            n = (first - today).days
+            tiles.append(("🛫", "Trip starts in", f"{n} day" + ("" if n == 1 else "s")))
+        elif today <= last:
+            tiles.append(("🌍", "Trip in progress",
+                          f"Day {(today - first).days + 1} of {(last - first).days + 1}"))
+        else:
+            tiles.append(("✅", "Trip finished", f"{(today - last).days} day(s) ago"))
 
     upcoming = []
     for r in dated:
@@ -162,9 +153,18 @@ def show_countdown(rows):
             left = f"in {days} d {hours} h" if days else f"in {hours} h {minutes} min"
         else:
             left = "today" if when.date() == today else f"on {when:%a %d %b}"
-        c2.markdown(f"**⏭️ Next up:** {icon_for(r)} {r.get('title') or 'Reservation'}  \n{left}")
-    st.caption(f"Countdown uses the {core.local_tz()} time zone. Booking times are local to "
-               "each place, so it's approximate when you are in another time zone.")
+        tiles.append(("⏭️", f"Next up · {left}", f"{icon_for(r)} {r.get('title') or 'Reservation'}"))
+    else:
+        tiles.append(("⏭️", "Next up", "Nothing upcoming"))
+
+    facts = core.trip_facts(rows)
+    if facts:
+        nights = facts.get("nights_without_accommodation") or []
+        tiles.append(("🏨", "Nights without a hotel",
+                      f"{len(nights)} ⚠️" if nights else "0 ✅"))
+    ui.stat_tiles(tiles)
+    st.caption(f"Countdown uses the {core.local_tz()} time zone. Booking times are local "
+               "to each place, so it's approximate when you are in another time zone.")
 
 
 def weather_line(day, places, today):
@@ -175,7 +175,7 @@ def weather_line(day, places, today):
     fc = forecast_for(round(p[0], 2), round(p[1], 2)).get(day)
     if not fc or fc.get("tmax") is None or fc.get("tmin") is None:
         return None
-    rain = f" · 💧 {fc['rain']}% chance of rain" if fc.get("rain") is not None else ""
+    rain = f" · 💧 {fc['rain']}%" if fc.get("rain") is not None else ""
     return (f"{core.weather_icon(fc.get('code'))} {round(fc['tmax'])}° / "
             f"{round(fc['tmin'])}°C{rain} · {p[2]}")
 
@@ -188,12 +188,12 @@ trip_names = {t["id"]: t["name"] for t in trips}
 trip = None
 
 with st.sidebar:
-    st.header("🧳 Trips")
+    ui.sidebar_brand()
     if trips:
         ids = [t["id"] for t in trips]
         qp = st.query_params.get("trip", "")
         start_index = ids.index(int(qp)) if qp.isdigit() and int(qp) in ids else 0
-        trip_id = st.selectbox("Current trip", ids, index=start_index,
+        trip_id = st.selectbox("🧳 Current trip", ids, index=start_index,
                                format_func=lambda i: trip_names[i])
         st.query_params["trip"] = str(trip_id)
         trip = next(t for t in trips if t["id"] == trip_id)
@@ -202,7 +202,7 @@ with st.sidebar:
     with st.expander("➕ Create a new trip", expanded=not trips):
         with st.form("new_trip", clear_on_submit=True):
             new_name = st.text_input("Trip name", placeholder="e.g. Paris Summer 2025")
-            if st.form_submit_button("Create trip"):
+            if st.form_submit_button("Create trip", type="primary"):
                 if new_name.strip():
                     new_trip = core.create_trip(new_name.strip())
                     st.query_params["trip"] = str(new_trip["id"])
@@ -233,9 +233,9 @@ with st.sidebar:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 if not trip:
-    st.title("✈️ Travel Organizer")
-    st.info("Create your first trip using the sidebar on the left "
-            "(on a phone, tap the **>** arrow at the top-left).")
+    ui.hero("✈️ Travel Organizer", "All your bookings, organized day by day.")
+    ui.empty("🧳", "Create your first trip",
+             "Use the sidebar on the left (on a phone, tap the > arrow at the top-left).")
     st.stop()
 
 trip_id = trip["id"]
@@ -243,12 +243,31 @@ all_rows = core.load_reservations(trip_id)
 pending = [r for r in all_rows if r.get("status") == core.PENDING]
 rows = [r for r in all_rows if r.get("status") != core.PENDING]
 other_trips = [t for t in trips if t["id"] != trip_id]
+trip_place_list = core.trip_places(rows)
 
-st.title(f"✈️ {trip['name']}")
+# ----- Banner -----
+dated_rows = [r for r in rows if core.parse_date(r.get("start_date"))]
+chips = []
+if dated_rows:
+    first_day = min(core.parse_date(r["start_date"]) for r in dated_rows)
+    last_day = max(core.parse_date(r.get("end_date")) or core.parse_date(r["start_date"])
+                   for r in dated_rows)
+    subtitle = f"{first_day:%a %d %b} → {last_day:%a %d %b %Y}"
+    n_days = (last_day - first_day).days + 1
+    chips.append(f"🗓️ {n_days} day" + ("" if n_days == 1 else "s"))
+else:
+    subtitle = "No dates yet. Add your first booking to get started."
+chips.append(f"🧾 {len(rows)} booking" + ("" if len(rows) == 1 else "s"))
+if trip_place_list:
+    names = [p["label"].split(",")[0][:22] for p in trip_place_list[:3]]
+    chips.append("📍 " + " · ".join(names) + (" …" if len(trip_place_list) > 3 else ""))
+if pending:
+    chips.append(f"📥 {len(pending)} to review")
+ui.hero(f"✈️ {trip['name']}", subtitle, chips)
+
 itin_label = f"📅 Itinerary ({len(pending)} to review)" if pending else "📅 Itinerary"
 tab_itin, tab_add, tab_map, tab_chat, tab_ai, tab_email = st.tabs(
-    [itin_label, "➕ Add Reservation", "🗺️ Map", "💬 Chat with Claude",
-     "🤖 Trip Assistant", "📧 Email Inbox"])
+    [itin_label, "➕ Add", "🗺️ Map", "💬 Chat", "🤖 Assistant", "📧 Inbox"])
 
 
 # ============================================================
@@ -257,25 +276,23 @@ tab_itin, tab_add, tab_map, tab_chat, tab_ai, tab_email = st.tabs(
 with tab_itin:
     # ----- Reservations waiting for review -----
     if pending:
-        st.warning(f"📥 **{len(pending)} reservation(s) from emails need your review.** "
-                   "They are not in the itinerary, calendar, map or PDF until you approve them.")
-        if st.button("✅ Approve all", key="approve_all"):
+        ui.section("📥 Needs your review",
+                   f"{len(pending)} booking(s) from emails. They stay out of the itinerary, "
+                   "calendar, map and PDF until you approve them.")
+        if st.button("✅ Approve all", key="approve_all", type="primary"):
             core.approve_all(trip_id)
             st.rerun()
         for r in pending:
-            with st.container(border=True):
-                st.markdown(f"**{icon_for(r)} {r.get('title') or 'Reservation'}** · "
-                            f"{r.get('start_date') or 'no date'} {r.get('start_time') or ''}")
-                info = summary_lines(r)
-                if info:
-                    st.markdown("  \n".join(info))
+            with st.container(key=f"pend_{r['id']}"):
+                st.markdown(ui.res_card_html(r, icon_for(r), review=True),
+                            unsafe_allow_html=True)
                 if r.get("source_file"):
                     st.caption(f"Source: {r['source_file']}")
-                b1, b2, _ = st.columns([1, 1, 4])
-                if b1.button("✅ Approve", key=f"ap_{r['id']}"):
+                b1, b2, _ = st.columns([1, 1, 3])
+                if b1.button("✅ Approve", key=f"ap_{r['id']}", use_container_width=True):
                     core.approve_reservation(r["id"])
                     st.rerun()
-                if b2.button("🗑️ Delete", key=f"pdel_{r['id']}"):
+                if b2.button("🗑️ Delete", key=f"pdel_{r['id']}", use_container_width=True):
                     core.delete_reservation(r["id"])
                     st.rerun()
                 with st.expander("✏️ Edit before approving"):
@@ -284,26 +301,28 @@ with tab_itin:
                     edit_form(r, approve=True)
         st.divider()
 
-    # ----- Countdown + downloads -----
+    # ----- Summary tiles + downloads -----
+    hide_past = False
     if rows:
-        show_countdown(rows)
-    top1, top2, top3 = st.columns([2, 1, 1])
-    hide_past = top1.checkbox("Hide past days")
-    if rows:
+        trip_tiles(rows)
+        top1, top2, top3 = st.columns([2, 1, 1])
+        hide_past = top1.toggle("Hide past days")
         top2.download_button("📆 Calendar (.ics)", data=core.build_ics(rows, trip["name"]),
-                             file_name=f"{trip['email_code']}.ics", mime="text/calendar")
+                             file_name=f"{trip['email_code']}.ics", mime="text/calendar",
+                             use_container_width=True)
         try:
             pdf_bytes = core.build_pdf(trip["name"], rows)
             top3.download_button("🖨️ Printable PDF", data=pdf_bytes,
                                  file_name=f"{trip['email_code']}-itinerary.pdf",
-                                 mime="application/pdf")
+                                 mime="application/pdf", use_container_width=True)
         except Exception as e:
             top3.caption(f"PDF not available: {e}")
         with st.expander("ℹ️ How to add this trip to Google / Apple / Outlook calendar"):
             st.markdown(CALENDAR_HELP)
     else:
-        st.info("No confirmed reservations in this trip yet. Use the **➕ Add Reservation** "
-                "or **📧 Email Inbox** tab.")
+        ui.empty("🧳", "Your itinerary is empty",
+                 "Add a booking in the ➕ Add tab, or forward a confirmation email "
+                 "(see the 📧 Inbox tab).")
 
     # ----- Day-by-day list -----
     today = core.today_local()
@@ -318,24 +337,18 @@ with tab_itin:
 
     far_days = False
     for day in sorted(groups, key=lambda d: (d == "Undated", d)):
-        if day == "Undated":
-            st.subheader("📌 No date")
-        else:
-            st.subheader("🗓️ " + core.parse_date(day).strftime("%A, %d %B %Y"))
-            w = weather_line(day, places, today)
-            if w:
-                st.caption(w)
-            elif core.parse_date(day) > today + timedelta(days=15):
-                far_days = True
+        d = core.parse_date(day) if day != "Undated" else None
+        w = weather_line(day, places, today) if d else None
+        if d and not w and d > today + timedelta(days=15):
+            far_days = True
+        n = len(groups[day])
+        count = f"{n} booking" + ("" if n == 1 else "s")
+        ui.day_header(d, f"{w} · {count}" if w else count, is_today=(d == today))
 
         for r in groups[day]:
-            with st.container(border=True):
-                c1, c2 = st.columns([10, 1])
-                time_part = f"{r['start_time']} · " if r.get("start_time") else ""
-                c1.markdown(f"### {icon_for(r)} {time_part}{r.get('title') or 'Reservation'}")
-                info = summary_lines(r)
-                if info:
-                    c1.markdown("  \n".join(info))
+            with st.container(key=f"res_{ui.type_of(r)}_{r['id']}"):
+                c1, c2 = st.columns([12, 1])
+                c1.markdown(ui.res_card_html(r, icon_for(r)), unsafe_allow_html=True)
                 if c2.button("🗑️", key=f"del_{r['id']}", help="Delete this reservation"):
                     core.delete_reservation(r["id"])
                     st.rerun()
@@ -365,13 +378,12 @@ def show_save_result(res):
 
 
 with tab_add:
-    st.info(f"New reservations will be saved to the trip: **{trip['name']}**. "
+    st.info(f"New bookings are saved to **{trip['name']}**. "
             "Duplicates (same confirmation number and day) are updated instead of copied.")
-    st.header("1️⃣ Upload documents")
-    st.caption("Supported: PDF, Word (.docx), text (.txt), email (.eml).")
+    ui.section("📄 Upload documents", "PDF, Word (.docx), text (.txt) or email (.eml) files.")
     files = st.file_uploader("Choose one or more files", type=["pdf", "docx", "txt", "eml"],
                              accept_multiple_files=True)
-    st.header("…or paste text (e.g. a confirmation email)")
+    ui.section("📋 …or paste text", "For example, the text of a confirmation email.")
     pasted = st.text_area("Paste reservation text here", height=150)
 
     if st.button("🤖 Read with Claude", type="primary"):
@@ -406,10 +418,10 @@ with tab_add:
 
     if "review_table" in st.session_state:
         target_trip = st.session_state.get("review_trip", trip_id)
-        st.subheader(f"✅ Check the details, then save to **{trip_names.get(target_trip, trip['name'])}**")
+        ui.section(f"✅ Check the details, then save to {trip_names.get(target_trip, trip['name'])}",
+                   "Click any cell to edit it. Dates must look like 2025-07-14, times like 14:30.")
         if st.session_state.get("review_cost"):
             st.caption("💰 Reading cost: " + st.session_state.review_cost)
-        st.caption("Click any cell to edit it. Dates must look like 2025-07-14, times like 14:30.")
         edited = st.data_editor(st.session_state.review_table, num_rows="dynamic", key="editor")
         col_a, col_b = st.columns(2)
         if col_a.button("💾 Save these reservations", type="primary"):
@@ -428,7 +440,7 @@ with tab_add:
             st.rerun()
 
     st.divider()
-    st.header("2️⃣ Or add one manually")
+    ui.section("✍️ Or add one manually")
     with st.form("manual_form", clear_on_submit=True):
         c1, c2 = st.columns(2)
         m_type = c1.selectbox("Type", list(core.TYPE_ICONS.keys()))
@@ -443,7 +455,7 @@ with tab_add:
         m_prov = c8.text_input("Provider")
         m_conf = c9.text_input("Confirmation #")
         m_det = st.text_area("Details (tip: include the price, e.g. 'Total INR 12,500')")
-        if st.form_submit_button("➕ Add reservation"):
+        if st.form_submit_button("➕ Add reservation", type="primary"):
             if not m_title or not m_sd:
                 st.error("Title and start date are required.")
             else:
@@ -472,10 +484,11 @@ def pick_zoom(spread):
 
 
 with tab_map:
+    ui.section("🗺️ Your route", "Places in travel order. Tap a dot for details.")
     missing = [r for r in rows if r.get("location") and r.get("latitude") is None]
     if missing:
         st.info(f"{len(missing)} reservation(s) don't have map coordinates yet.")
-        if st.button("📍 Find map locations"):
+        if st.button("📍 Find map locations", type="primary"):
             with st.spinner("Asking Claude where these places are…"):
                 try:
                     n = core.update_missing_coordinates(trip_id)
@@ -486,7 +499,7 @@ with tab_map:
 
     points = [r for r in rows if r.get("latitude") is not None and r.get("longitude") is not None]
     if not points:
-        st.info("Nothing to show on the map yet. Add reservations with a location.")
+        ui.empty("🗺️", "Nothing on the map yet", "Add bookings with a location to see your route.")
     else:
         df = pd.DataFrame([{
             "lat": float(r["latitude"]), "lon": float(r["longitude"]),
@@ -501,16 +514,16 @@ with tab_map:
                 for i in range(len(df) - 1)])
             layers.append(pdk.Layer("LineLayer", data=segments,
                                     get_source_position="start", get_target_position="end",
-                                    get_color=[0, 120, 255, 160], get_width=3))
+                                    get_color=[79, 70, 229, 170], get_width=4))
         layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
-                                get_fill_color=[230, 57, 70, 220], get_radius=30000,
-                                radius_min_pixels=7, radius_max_pixels=25, pickable=True))
+                                get_fill_color=[236, 72, 153, 230], get_radius=30000,
+                                radius_min_pixels=8, radius_max_pixels=26, pickable=True))
         spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
         view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
                              zoom=pick_zoom(spread))
         st.pydeck_chart(pdk.Deck(map_style=None, initial_view_state=view, layers=layers,
                                  tooltip={"text": "{label}\n{when}\n{where}"}))
-        st.caption("🔴 Places   🔵 Order of travel. Tap a dot for details. Positions are approximate.")
+        st.caption("🩷 Places   💜 Order of travel. Positions are approximate.")
         st.dataframe(df[["when", "label", "where"]].rename(
             columns={"when": "When", "label": "What", "where": "Where"}), hide_index=True)
 
@@ -518,19 +531,33 @@ with tab_map:
 # ============================================================
 #  TAB 4: CHAT
 # ============================================================
+QUICK_QUESTIONS = ["📝 Summarize my trip", "📅 What's on tomorrow?", "⚠️ Any problems in my plan?"]
+
 with tab_chat:
-    st.caption("Claude can see all confirmed reservations in this trip. Try: 'Summarize my trip', "
-               "'What do I have on Friday?'")
+    ui.section("💬 Chat with Claude", "Claude can see all confirmed bookings in this trip.")
     chats = st.session_state.setdefault("chats", {})
     history = chats.setdefault(trip_id, [])
-    if st.button("🧹 Clear chat"):
+    if history and st.button("🧹 Clear chat"):
         chats[trip_id] = []
         st.rerun()
+
+    quick = None
+    intro = st.empty()
+    if not history:
+        with intro.container():
+            ui.empty("💬", "Ask me anything about this trip",
+                     "Type below, or tap one of these questions.")
+            qcols = st.columns(len(QUICK_QUESTIONS))
+            for col, q in zip(qcols, QUICK_QUESTIONS):
+                if col.button(q, key=f"quick_{q}", use_container_width=True):
+                    quick = q[2:].strip()
+
     for m in history:
         with st.chat_message(m["role"]):
             st.markdown(m["content"])
-    question = st.chat_input("Ask Claude about this trip…")
+    question = st.chat_input("Ask Claude about this trip…") or quick
     if question:
+        intro.empty()
         history.append({"role": "user", "content": question})
         with st.chat_message("user"):
             st.markdown(question)
@@ -603,21 +630,9 @@ def show_activities(items, store_key):
             continue
         name = str(a.get("name") or "Activity")
         sdate = core.parse_date(a.get("suggested_date"))
-        with st.container(border=True):
-            st.markdown(f"#### {ACTIVITY_ICONS.get(cat, '📌')} {name}")
-            facts = [a.get("place"), cat.title(),
-                     f"📅 Suggested: {sdate:%a %d %b}" if sdate else None,
-                     a.get("best_time"),
-                     f"about {a['duration_hours']} h" if a.get("duration_hours") else None,
-                     a.get("approx_cost"),
-                     "🎟️ Book ahead" if a.get("book_ahead") is True else None]
-            st.caption(" · ".join(str(x) for x in facts if x))
-            if a.get("description"):
-                st.write(a["description"])
-            if a.get("why"):
-                st.markdown(f"*Why: {a['why']}*")
-            if a.get("tip"):
-                st.markdown(f"💡 **Tip:** {a['tip']}")
+        with st.container(key=f"act_{n}"):
+            st.markdown(ui.activity_html(a, ACTIVITY_ICONS.get(cat, "📌"), cat, sdate),
+                        unsafe_allow_html=True)
             query = quote_plus(f"{name}, {a.get('address') or a.get('place') or ''}")
             st.link_button("🗺️ Open in Google Maps",
                            f"https://www.google.com/maps/search/?api=1&query={query}")
@@ -669,14 +684,15 @@ def show_activities(items, store_key):
 
 
 with tab_ai:
+    ui.section("🤖 Trip Assistant", "Smart tools for your trip. Results are saved, so you only "
+                                    "pay (a few cents) when you click Generate.")
     if not rows:
-        st.info("Add (and approve) some reservations first.")
+        ui.empty("🤖", "Nothing to work with yet", "Add (and approve) some bookings first.")
     else:
-        choice = st.radio("Choose a tool", list(TOOLS), horizontal=True, key="tool")
+        choice = st.radio("Choose a tool", list(TOOLS), horizontal=True, key="tool",
+                          label_visibility="collapsed")
         kind, description = TOOLS[choice]
-        st.caption(description + " Results are saved, so you only pay (a few cents) "
-                                 "when you click Generate.")
-        trip_place_list = core.trip_places(rows)
+        st.caption(description)
 
         inputs, store_key, ready = {}, kind, True
         if kind == "activities":
@@ -774,9 +790,8 @@ with tab_ai:
                     df["currency"] = df["currency"].fillna("?").astype(str).str.upper()
                     df["category"] = df["category"].fillna("other")
                     totals = df.groupby("currency")["amount"].sum()
-                    cols = st.columns(min(len(totals), 4))
-                    for i, (cur, total) in enumerate(totals.items()):
-                        cols[i % len(cols)].metric(f"Total ({cur})", f"{total:,.2f}")
+                    ui.stat_tiles([("💰", f"Total ({cur})", f"{total:,.2f}")
+                                   for cur, total in totals.items()])
                     st.subheader("By category")
                     st.dataframe(df.pivot_table(index="category", columns="currency",
                                                 values="amount", aggfunc="sum", fill_value=0))
@@ -788,7 +803,8 @@ with tab_ai:
                         st.caption(f"{unpriced} reservation(s) had no price in their details. "
                                    "Different currencies are not converted.")
             else:
-                st.markdown(saved["content"])
+                with st.container(border=True):
+                    st.markdown(saved["content"])
                 st.download_button("⬇️ Download as text file", saved["content"],
                                    file_name=f"{trip['email_code']}-{kind}.txt",
                                    mime="text/plain")
@@ -799,12 +815,11 @@ with tab_ai:
         # ----- From "Fill the gaps": jump to the full list for an area -----
         if kind == "gaps":
             st.divider()
-            st.markdown("#### 🎯 Want to see all suggestions for an area?")
-            st.caption("Opens the 🎯 Things to do tool with that place selected. "
-                       "Then click ✨ Generate.")
-            buttons = [(place_label(p), f"🎯 See all things to do in {p['label'][:40]}")
+            ui.section("🎯 Want to see all suggestions for an area?",
+                       "Opens the Things to do tool with that place selected. Then click ✨ Generate.")
+            buttons = [(place_label(p), f"🎯 All things to do in {p['label'][:40]}")
                        for p in trip_place_list]
-            buttons.append((ALL_PLACES, "🌍 See all things to do for the whole trip"))
+            buttons.append((ALL_PLACES, "🌍 All things to do for the whole trip"))
             cols = st.columns(min(len(buttons), 3))
             for i, (label, text) in enumerate(buttons):
                 cols[i % len(cols)].button(text, key=f"gap_more_{i}",
@@ -816,14 +831,15 @@ with tab_ai:
 #  TAB 6: EMAIL INBOX
 # ============================================================
 with tab_email:
+    ui.section("📧 Email Inbox", "Forward booking confirmations and they appear in your itinerary.")
     address = core.trip_address(trip["email_code"])
     if not address:
         st.warning("Email forwarding isn't set up yet. Add EMAIL_ADDRESS and "
                    "EMAIL_APP_PASSWORD to the app's Secrets.")
     else:
-        st.markdown(f"Forward booking confirmations for **{trip['name']}** to:")
+        st.markdown(f"Forward confirmations for **{trip['name']}** to:")
         st.code(address, language=None)
-        st.caption("Emailed reservations appear at the top of the 📅 Itinerary tab for review. "
+        st.caption("Emailed bookings appear at the top of the 📅 Itinerary tab for review. "
                    "Emails to the plain inbox address (without +code) go to '📥 Unsorted emails'. "
                    "The inbox is checked when someone opens the app (at most every 5 minutes).")
         if inbox_result.get("error"):
@@ -841,7 +857,7 @@ with tab_email:
                         st.info("No new emails.")
                 except Exception as e:
                     st.error(f"Couldn't check the inbox: {e}")
-        st.subheader("Recently processed emails")
+        ui.section("🕘 Recently processed emails")
         log = core.recent_emails(20)
         if log:
             st.dataframe(pd.DataFrame([{
@@ -851,4 +867,4 @@ with tab_email:
                 "Result": e.get("status") or "",
             } for e in log]), hide_index=True)
         else:
-            st.caption("No emails processed yet.")
+            ui.empty("📭", "No emails processed yet", "Forward a booking confirmation to the address above.")
