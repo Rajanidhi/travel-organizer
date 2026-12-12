@@ -2,42 +2,59 @@
 #  ui.py - the look and feel of the Travel Organizer.
 #  Colour themes, fonts and the HTML for banners, tiles and cards.
 #  Choose a theme with the APP_THEME secret:
-#  "lagoon" (default), "sunset", "jungle" or "ocean".
+#  "reef" (default), "reef_peach", "reef_deep",
+#  "lagoon", "sunset", "jungle" or "ocean".
 # ============================================================
 import html
 
 import streamlit as st
 
 # ---------- Colour themes ----------
-# c1 / c2 / c3 = the gradient colours, light = pale background, soft = borders,
-# deep = dark text, glow1 / glow2 = page background glow, rgb = shadow colour
+# c1 / c2 / c3 = main gradient colours, light = pale background, soft = borders,
+# deep = dark text, glow1 / glow2 = page background glow, rgb = main shadow colour,
+# a1 / a2 = accent colours (main buttons, highlights), argb = accent shadow colour,
+# atext = accent colour used for small text (a little darker, so it is easy to read)
+_TEAL = {"c1": "#0F766E", "c2": "#0D9488", "c3": "#2DD4BF", "light": "#F0FDFA",
+         "soft": "#99F6E4", "deep": "#115E59", "glow1": "#CCFBF1", "rgb": "13,148,136"}
+
 PALETTES = {
+    "reef":       {**_TEAL, "glow2": "#FFE4DC",
+                   "a1": "#F25F4C", "a2": "#FF8A65", "argb": "242,95,76", "atext": "#D9452F"},
+    "reef_peach": {**_TEAL, "glow2": "#FFEDE5",
+                   "a1": "#FB8B74", "a2": "#FFB199", "argb": "251,139,116", "atext": "#D9573F"},
+    "reef_deep":  {**_TEAL, "glow2": "#FFDCD3",
+                   "a1": "#E8503A", "a2": "#F2765E", "argb": "232,80,58", "atext": "#C93C27"},
     "lagoon": {"c1": "#0F766E", "c2": "#0D9488", "c3": "#0EA5E9", "light": "#F0FDFA",
                "soft": "#99F6E4", "deep": "#115E59", "glow1": "#CCFBF1",
-               "glow2": "#E0F2FE", "rgb": "13,148,136"},
+               "glow2": "#E0F2FE", "rgb": "13,148,136",
+               "a1": "#0F766E", "a2": "#0D9488", "argb": "13,148,136", "atext": "#0F766E"},
     "sunset": {"c1": "#E11D48", "c2": "#F97316", "c3": "#FBBF24", "light": "#FFF1F2",
                "soft": "#FECDD3", "deep": "#9F1239", "glow1": "#FFE4E6",
-               "glow2": "#FEF3C7", "rgb": "225,29,72"},
+               "glow2": "#FEF3C7", "rgb": "225,29,72",
+               "a1": "#E11D48", "a2": "#F97316", "argb": "225,29,72", "atext": "#BE123C"},
     "jungle": {"c1": "#166534", "c2": "#16A34A", "c3": "#84CC16", "light": "#F0FDF4",
                "soft": "#BBF7D0", "deep": "#14532D", "glow1": "#DCFCE7",
-               "glow2": "#ECFCCB", "rgb": "22,163,74"},
+               "glow2": "#ECFCCB", "rgb": "22,163,74",
+               "a1": "#166534", "a2": "#16A34A", "argb": "22,163,74", "atext": "#166534"},
     "ocean":  {"c1": "#1E3A8A", "c2": "#2563EB", "c3": "#0EA5E9", "light": "#EFF6FF",
                "soft": "#BFDBFE", "deep": "#1E3A8A", "glow1": "#DBEAFE",
-               "glow2": "#E0F2FE", "rgb": "37,99,235"},
+               "glow2": "#E0F2FE", "rgb": "37,99,235",
+               "a1": "#1E3A8A", "a2": "#2563EB", "argb": "37,99,235", "atext": "#1E3A8A"},
 }
 
 
 def _palette():
     try:
-        name = str(st.secrets.get("APP_THEME", "lagoon") or "lagoon")
+        name = str(st.secrets.get("APP_THEME", "reef") or "reef")
     except Exception:
-        name = "lagoon"
-    return PALETTES.get(name.strip().lower(), PALETTES["lagoon"])
+        name = "reef"
+    return PALETTES.get(name.strip().lower(), PALETTES["reef"])
 
 
 PALETTE = _palette()
-# Colour of the route line on the map (used by app.py)
+# Map colours (used by app.py): route line = main colour, dots = accent colour
 MAP_LINE = [int(x) for x in PALETTE["rgb"].split(",")] + [170]
+MAP_DOT = [int(x) for x in PALETTE["argb"].split(",")] + [230]
 
 # Colour of each booking type (stripe on the card + label colour)
 TYPE_COLORS = {"flight": "#3B82F6", "hotel": "#8B5CF6", "car": "#F59E0B",
@@ -68,7 +85,9 @@ footer { visibility: hidden; }
 .hero {
   position: relative; overflow: hidden; border-radius: 24px;
   padding: 1.6rem 1.8rem; margin-bottom: 1.1rem; color: #fff;
-  background: linear-gradient(120deg, __C1__ 0%, __C2__ 50%, __C3__ 100%);
+  background:
+    radial-gradient(circle at 92% 0%, rgba(__ARGB__, .55) 0%, transparent 45%),
+    linear-gradient(120deg, __C1__ 0%, __C2__ 55%, __C3__ 100%);
   box-shadow: 0 18px 40px rgba(__RGB__, .25);
 }
 .hero::after {
@@ -100,7 +119,7 @@ footer { visibility: hidden; }
 .day { display: flex; align-items: center; gap: .9rem; margin: 1.7rem 0 .7rem; }
 .day-badge {
   width: 3.4rem; height: 3.6rem; flex-shrink: 0; border-radius: 16px; color: #fff;
-  background: linear-gradient(135deg, __C2__, __C3__);
+  background: linear-gradient(135deg, __C1__, __C2__);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 1.35rem; line-height: 1;
   box-shadow: 0 8px 18px rgba(__RGB__,.25);
@@ -108,7 +127,7 @@ footer { visibility: hidden; }
 .day-badge span { font-size: .68rem; font-weight: 600; letter-spacing: .08em;
                   margin-top: .25rem; opacity: .9; }
 .day-title { font-family: 'Poppins', sans-serif; font-weight: 600; font-size: 1.15rem; color: #1E293B; }
-.day-today { background: #DCFCE7; color: #166534; font-size: .7rem; font-weight: 700;
+.day-today { background: rgba(__ARGB__, .16); color: __ATEXT__; font-size: .7rem; font-weight: 700;
              padding: .12rem .5rem; border-radius: 999px; margin-left: .45rem;
              vertical-align: middle; font-family: 'Inter', sans-serif; }
 .day-sub { color: #475569; font-size: .88rem; margin-top: .15rem; }
@@ -120,10 +139,10 @@ footer { visibility: hidden; }
   box-shadow: 0 6px 18px rgba(30,41,59,.06); transition: box-shadow .15s ease;
 }
 [class*="st-key-res_"]:hover, [class*="st-key-act_"]:hover {
-  box-shadow: 0 12px 28px rgba(__RGB__,.15);
+  box-shadow: 0 12px 28px rgba(__ARGB__,.15);
 }
 [class*="st-key-pend_"] { border-left: 6px solid #F59E0B !important; background: #FFFBEB; }
-[class*="st-key-act_"] { border-top: 4px solid __C2__; }
+[class*="st-key-act_"] { border-top: 4px solid __A1__; }
 .rc-top { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; margin-bottom: .4rem; }
 .rc-type { font-size: .7rem; font-weight: 700; letter-spacing: .06em;
            padding: .22rem .62rem; border-radius: 999px; }
@@ -172,11 +191,11 @@ footer { visibility: hidden; }
   border-radius: 12px; font-weight: 600; transition: all .15s ease;
 }
 [data-testid="stButton"] button:hover, [data-testid="stDownloadButton"] button:hover,
-[data-testid="stLinkButton"] a:hover { border-color: __C2__; color: __C1__; }
+[data-testid="stLinkButton"] a:hover { border-color: __A1__; color: __ATEXT__; }
 button[kind="primary"], button[kind="primaryFormSubmit"],
 [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
-  background: linear-gradient(120deg, __C1__, __C2__) !important; border: none !important;
-  color: #fff !important; box-shadow: 0 8px 18px rgba(__RGB__,.25);
+  background: linear-gradient(120deg, __A1__, __A2__) !important; border: none !important;
+  color: #fff !important; box-shadow: 0 8px 18px rgba(__ARGB__,.28);
 }
 [data-baseweb="input"], [data-baseweb="select"] > div, [data-baseweb="textarea"] {
   border-radius: 12px !important;
@@ -194,7 +213,7 @@ button[kind="primary"], button[kind="primaryFormSubmit"],
   border-radius: 999px; margin: 0 !important;
 }
 [data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) {
-  border-color: __C2__; background: __LIGHT__;
+  border-color: __A1__; background: rgba(__ARGB__, .08);
 }
 
 /* ---------- Sidebar and chat ---------- */
@@ -301,9 +320,8 @@ def res_card_html(r, icon, review=False):
 
 
 def activity_html(a, icon, cat, sdate):
-    color = PALETTE["c2"]
-    top = (f'<span class="rc-type" style="background:{color}1F;color:{color}">'
-           f'{esc(icon)} {esc(cat.upper())}</span>')
+    top = (f'<span class="rc-type" style="background:{PALETTE["a1"]}26;'
+           f'color:{PALETTE["atext"]}">{esc(icon)} {esc(cat.upper())}</span>')
     if a.get("book_ahead") is True:
         top += '<span class="badge-review">BOOK AHEAD</span>'
     chips = [f"📍 {a['place']}" if a.get("place") else None,
