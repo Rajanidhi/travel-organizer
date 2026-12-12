@@ -514,7 +514,7 @@ with tab_map:
                 for i in range(len(df) - 1)])
             layers.append(pdk.Layer("LineLayer", data=segments,
                                     get_source_position="start", get_target_position="end",
-                                    get_color=[79, 70, 229, 170], get_width=4))
+                                    get_color=ui.MAP_LINE, get_width=4))
         layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
                                 get_fill_color=[236, 72, 153, 230], get_radius=30000,
                                 radius_min_pixels=8, radius_max_pixels=26, pickable=True))
