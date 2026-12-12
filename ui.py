@@ -1,11 +1,43 @@
 # ============================================================
 #  ui.py - the look and feel of the Travel Organizer.
-#  Colours, fonts and the HTML for banners, tiles and cards.
-#  Change the colours here if you want a different style.
+#  Colour themes, fonts and the HTML for banners, tiles and cards.
+#  Choose a theme with the APP_THEME secret:
+#  "lagoon" (default), "sunset", "jungle" or "ocean".
 # ============================================================
 import html
 
 import streamlit as st
+
+# ---------- Colour themes ----------
+# c1 / c2 / c3 = the gradient colours, light = pale background, soft = borders,
+# deep = dark text, glow1 / glow2 = page background glow, rgb = shadow colour
+PALETTES = {
+    "lagoon": {"c1": "#0F766E", "c2": "#0D9488", "c3": "#0EA5E9", "light": "#F0FDFA",
+               "soft": "#99F6E4", "deep": "#115E59", "glow1": "#CCFBF1",
+               "glow2": "#E0F2FE", "rgb": "13,148,136"},
+    "sunset": {"c1": "#E11D48", "c2": "#F97316", "c3": "#FBBF24", "light": "#FFF1F2",
+               "soft": "#FECDD3", "deep": "#9F1239", "glow1": "#FFE4E6",
+               "glow2": "#FEF3C7", "rgb": "225,29,72"},
+    "jungle": {"c1": "#166534", "c2": "#16A34A", "c3": "#84CC16", "light": "#F0FDF4",
+               "soft": "#BBF7D0", "deep": "#14532D", "glow1": "#DCFCE7",
+               "glow2": "#ECFCCB", "rgb": "22,163,74"},
+    "ocean":  {"c1": "#1E3A8A", "c2": "#2563EB", "c3": "#0EA5E9", "light": "#EFF6FF",
+               "soft": "#BFDBFE", "deep": "#1E3A8A", "glow1": "#DBEAFE",
+               "glow2": "#E0F2FE", "rgb": "37,99,235"},
+}
+
+
+def _palette():
+    try:
+        name = str(st.secrets.get("APP_THEME", "lagoon") or "lagoon")
+    except Exception:
+        name = "lagoon"
+    return PALETTES.get(name.strip().lower(), PALETTES["lagoon"])
+
+
+PALETTE = _palette()
+# Colour of the route line on the map (used by app.py)
+MAP_LINE = [int(x) for x in PALETTE["rgb"].split(",")] + [170]
 
 # Colour of each booking type (stripe on the card + label colour)
 TYPE_COLORS = {"flight": "#3B82F6", "hotel": "#8B5CF6", "car": "#F59E0B",
@@ -17,8 +49,8 @@ BASE_CSS = """
 
 .stApp {
   background:
-    radial-gradient(1100px 420px at 5% -10%, #E0E7FF 0%, transparent 60%),
-    radial-gradient(900px 420px at 100% 0%, #CFFAFE 0%, transparent 55%),
+    radial-gradient(1100px 420px at 5% -10%, __GLOW1__ 0%, transparent 60%),
+    radial-gradient(900px 420px at 100% 0%, __GLOW2__ 0%, transparent 55%),
     #F7F8FC;
 }
 .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea {
@@ -36,8 +68,8 @@ footer { visibility: hidden; }
 .hero {
   position: relative; overflow: hidden; border-radius: 24px;
   padding: 1.6rem 1.8rem; margin-bottom: 1.1rem; color: #fff;
-  background: linear-gradient(120deg, #4F46E5 0%, #7C3AED 50%, #06B6D4 100%);
-  box-shadow: 0 18px 40px rgba(79, 70, 229, .25);
+  background: linear-gradient(120deg, __C1__ 0%, __C2__ 50%, __C3__ 100%);
+  box-shadow: 0 18px 40px rgba(__RGB__, .25);
 }
 .hero::after {
   content: "✈"; position: absolute; right: 1.5rem; top: -0.8rem;
@@ -59,7 +91,7 @@ footer { visibility: hidden; }
         box-shadow: 0 6px 18px rgba(30,41,59,.05); }
 .tile-icon { font-size: 1.45rem; width: 2.6rem; height: 2.6rem; flex-shrink: 0;
              display: flex; align-items: center; justify-content: center;
-             border-radius: 14px; background: #EEF2FF; }
+             border-radius: 14px; background: __LIGHT__; }
 .tile-label { font-size: .74rem; color: #64748B; text-transform: uppercase;
               letter-spacing: .05em; font-weight: 600; }
 .tile-value { font-size: 1.05rem; font-weight: 700; color: #1E293B; line-height: 1.3; }
@@ -68,10 +100,10 @@ footer { visibility: hidden; }
 .day { display: flex; align-items: center; gap: .9rem; margin: 1.7rem 0 .7rem; }
 .day-badge {
   width: 3.4rem; height: 3.6rem; flex-shrink: 0; border-radius: 16px; color: #fff;
-  background: linear-gradient(135deg, #4F46E5, #06B6D4);
+  background: linear-gradient(135deg, __C2__, __C3__);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 1.35rem; line-height: 1;
-  box-shadow: 0 8px 18px rgba(79,70,229,.25);
+  box-shadow: 0 8px 18px rgba(__RGB__,.25);
 }
 .day-badge span { font-size: .68rem; font-weight: 600; letter-spacing: .08em;
                   margin-top: .25rem; opacity: .9; }
@@ -88,10 +120,10 @@ footer { visibility: hidden; }
   box-shadow: 0 6px 18px rgba(30,41,59,.06); transition: box-shadow .15s ease;
 }
 [class*="st-key-res_"]:hover, [class*="st-key-act_"]:hover {
-  box-shadow: 0 12px 28px rgba(79,70,229,.13);
+  box-shadow: 0 12px 28px rgba(__RGB__,.15);
 }
 [class*="st-key-pend_"] { border-left: 6px solid #F59E0B !important; background: #FFFBEB; }
-[class*="st-key-act_"] { border-top: 4px solid #EC4899; }
+[class*="st-key-act_"] { border-top: 4px solid __C2__; }
 .rc-top { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; margin-bottom: .4rem; }
 .rc-type { font-size: .7rem; font-weight: 700; letter-spacing: .06em;
            padding: .22rem .62rem; border-radius: 999px; }
@@ -103,8 +135,8 @@ footer { visibility: hidden; }
 .rc-text { color: #475569; font-size: .92rem; margin: .3rem 0 .45rem; line-height: 1.5; }
 .chip { font-size: .82rem; background: #F8FAFC; border: 1px solid #E2E8F0; color: #334155;
         padding: .2rem .62rem; border-radius: 999px; }
-.chip-conf { font-family: ui-monospace, Menlo, monospace; background: #EEF2FF;
-             border-color: #C7D2FE; color: #3730A3; }
+.chip-conf { font-family: ui-monospace, Menlo, monospace; background: __LIGHT__;
+             border-color: __SOFT__; color: __DEEP__; }
 .badge-review { background: #FEF3C7; color: #92400E; font-size: .72rem; font-weight: 700;
                 padding: .2rem .6rem; border-radius: 999px; }
 
@@ -113,7 +145,7 @@ footer { visibility: hidden; }
 .section-title { font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 1.3rem; color: #1E293B; }
 .section-sub { color: #64748B; font-size: .92rem; margin-top: .1rem; }
 .empty { text-align: center; padding: 2.4rem 1rem; background: #fff; margin: .8rem 0;
-         border: 2px dashed #C7D2FE; border-radius: 22px; }
+         border: 2px dashed __SOFT__; border-radius: 22px; }
 .empty-icon { font-size: 3rem; }
 .empty-title { font-family: 'Poppins', sans-serif; font-weight: 600; font-size: 1.2rem;
                margin-top: .4rem; color: #1E293B; }
@@ -130,7 +162,7 @@ footer { visibility: hidden; }
   height: auto; padding: .5rem .95rem; border-radius: 12px; font-weight: 600;
   color: #475569; background: transparent;
 }
-.stTabs [aria-selected="true"] { background: linear-gradient(120deg, #4F46E5, #7C3AED); }
+.stTabs [aria-selected="true"] { background: linear-gradient(120deg, __C1__, __C2__); }
 .stTabs [aria-selected="true"] p { color: #fff !important; }
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display: none; }
 
@@ -140,11 +172,11 @@ footer { visibility: hidden; }
   border-radius: 12px; font-weight: 600; transition: all .15s ease;
 }
 [data-testid="stButton"] button:hover, [data-testid="stDownloadButton"] button:hover,
-[data-testid="stLinkButton"] a:hover { border-color: #6366F1; color: #4F46E5; }
+[data-testid="stLinkButton"] a:hover { border-color: __C2__; color: __C1__; }
 button[kind="primary"], button[kind="primaryFormSubmit"],
 [data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
-  background: linear-gradient(120deg, #4F46E5, #7C3AED) !important; border: none !important;
-  color: #fff !important; box-shadow: 0 8px 18px rgba(79,70,229,.25);
+  background: linear-gradient(120deg, __C1__, __C2__) !important; border: none !important;
+  color: #fff !important; box-shadow: 0 8px 18px rgba(__RGB__,.25);
 }
 [data-baseweb="input"], [data-baseweb="select"] > div, [data-baseweb="textarea"] {
   border-radius: 12px !important;
@@ -162,7 +194,7 @@ button[kind="primary"], button[kind="primaryFormSubmit"],
   border-radius: 999px; margin: 0 !important;
 }
 [data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) {
-  border-color: #6366F1; background: #EEF2FF;
+  border-color: __C2__; background: __LIGHT__;
 }
 
 /* ---------- Sidebar and chat ---------- */
@@ -182,6 +214,13 @@ button[kind="primary"], button[kind="primaryFormSubmit"],
 """
 
 
+def _themed_css():
+    css = BASE_CSS
+    for key, value in PALETTE.items():
+        css = css.replace(f"__{key.upper()}__", value)
+    return css
+
+
 def _type_rules():
     return "".join(f'[class*="st-key-res_{t}_"]{{border-left:6px solid {c} !important;}}'
                    for t, c in TYPE_COLORS.items())
@@ -189,7 +228,7 @@ def _type_rules():
 
 def apply_theme():
     """Load fonts and styles. Call once, right after st.set_page_config."""
-    st.markdown("<style>" + BASE_CSS + _type_rules() + "</style>", unsafe_allow_html=True)
+    st.markdown("<style>" + _themed_css() + _type_rules() + "</style>", unsafe_allow_html=True)
 
 
 def esc(s):
@@ -262,7 +301,7 @@ def res_card_html(r, icon, review=False):
 
 
 def activity_html(a, icon, cat, sdate):
-    color = TYPE_COLORS["activity"]
+    color = PALETTE["c2"]
     top = (f'<span class="rc-type" style="background:{color}1F;color:{color}">'
            f'{esc(icon)} {esc(cat.upper())}</span>')
     if a.get("book_ahead") is True:
