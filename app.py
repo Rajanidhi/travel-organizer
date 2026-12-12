@@ -1,5 +1,5 @@
 # ============================================================
-#  TRAVEL ORGANIZER v4 - the website (new look).
+#  TRAVEL ORGANIZER v4.1 - the website (new look).
 #  The "engine" is in core.py, the design is in ui.py
 # ============================================================
 import json
@@ -474,7 +474,7 @@ with tab_add:
 
 
 # ============================================================
-#  TAB 3: MAP
+#  TAB 3: MAP (colours follow the theme chosen in ui.py)
 # ============================================================
 def pick_zoom(spread):
     for limit, zoom in [(100, 1), (40, 2), (15, 3), (5, 5), (1, 7)]:
@@ -516,14 +516,14 @@ with tab_map:
                                     get_source_position="start", get_target_position="end",
                                     get_color=ui.MAP_LINE, get_width=4))
         layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
-                                get_fill_color=[236, 72, 153, 230], get_radius=30000,
+                                get_fill_color=ui.MAP_DOT, get_radius=30000,
                                 radius_min_pixels=8, radius_max_pixels=26, pickable=True))
         spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
         view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
                              zoom=pick_zoom(spread))
         st.pydeck_chart(pdk.Deck(map_style=None, initial_view_state=view, layers=layers,
                                  tooltip={"text": "{label}\n{when}\n{where}"}))
-        st.caption("🩷 Places   💜 Order of travel. Positions are approximate.")
+        st.caption("Dots = places · Line = order of travel. Positions are approximate.")
         st.dataframe(df[["when", "label", "where"]].rename(
             columns={"when": "When", "label": "What", "where": "Where"}), hide_index=True)
 
