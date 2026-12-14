@@ -1,7 +1,7 @@
 # ============================================================
 #  ui.py - the look and feel of the Travel Organizer.
-#  Colour themes, icons, 3D effects, animations and the HTML
-#  for banners, tiles and cards.
+#  Colour themes, dark mode, icons, 3D effects, animations and
+#  the HTML for banners, tiles, cards and badges.
 #  Secrets you can use:
 #    APP_THEME      = "reef" (default), "reef_peach", "reef_deep",
 #                     "lagoon", "sunset", "jungle" or "ocean"
@@ -13,10 +13,6 @@ import re
 import streamlit as st
 
 # ---------- Colour themes ----------
-# c1 / c2 / c3 = main gradient colours, light = pale background, soft = borders,
-# deep = dark text, glow1 / glow2 = page background glow, rgb = main shadow colour,
-# a1 / a2 = accent colours (main buttons, highlights), argb = accent shadow colour,
-# atext = accent colour used for small text (a little darker, so it is easy to read)
 _TEAL = {"c1": "#0F766E", "c2": "#0D9488", "c3": "#2DD4BF", "light": "#F0FDFA",
          "soft": "#99F6E4", "deep": "#115E59", "glow1": "#CCFBF1", "rgb": "13,148,136"}
 
@@ -60,12 +56,9 @@ ANIMATIONS = _secret("APP_ANIMATIONS", "on") != "off"
 MAP_LINE = [int(x) for x in PALETTE["rgb"].split(",")] + [200]
 MAP_DOT = [int(x) for x in PALETTE["argb"].split(",")] + [235]
 
-# Colour of each booking type (stripe on the card + icon bubble)
 TYPE_COLORS = {"flight": "#3B82F6", "hotel": "#8B5CF6", "car": "#F59E0B",
                "train": "#10B981", "bus": "#14B8A6", "activity": "#EC4899",
                "restaurant": "#F97316", "cruise": "#0EA5E9", "other": "#64748B"}
-
-# Material icon for each booking type and activity category
 TYPE_SYMBOLS = {"flight": "flight", "hotel": "hotel", "car": "directions_car",
                 "train": "train", "bus": "directions_bus", "activity": "local_activity",
                 "restaurant": "restaurant", "cruise": "directions_boat", "other": "push_pin"}
@@ -142,6 +135,14 @@ footer { visibility: hidden; }
   content: ""; position: absolute; width: 180px; height: 180px; left: -60px; top: -90px;
   border-radius: 50%; background: rgba(255,255,255,.08);
 }
+.hero.photo {
+  background-size: cover !important; background-position: center !important;
+  animation: none !important; min-height: 14rem;
+  display: flex; flex-direction: column; justify-content: flex-end;
+}
+.hero.photo::before, .hero.photo::after { display: none; }
+.hero-credit { position: absolute; right: .9rem; bottom: .45rem; font-size: .65rem;
+               opacity: .75; z-index: 1; }
 .hero-plane {
   position: absolute; right: 1.6rem; top: 1.1rem; font-size: 3rem; opacity: .9;
   transform: rotate(45deg); filter: drop-shadow(0 8px 10px rgba(0,0,0,.18));
@@ -149,7 +150,7 @@ footer { visibility: hidden; }
 .hero-plane .mi { font-size: 3.2rem; }
 .hero-inner { position: relative; z-index: 1; padding-right: 3.5rem; }
 .hero-title { font-family: 'Poppins', sans-serif; font-size: 2.05rem; font-weight: 800;
-              line-height: 1.2; text-shadow: 0 2px 10px rgba(0,0,0,.12); }
+              line-height: 1.2; text-shadow: 0 2px 10px rgba(0,0,0,.18); }
 .hero-sub { opacity: .95; margin-top: .3rem; font-size: 1rem; }
 .hero-chips { margin-top: .85rem; display: flex; flex-wrap: wrap; gap: .45rem; }
 .hero-chip {
@@ -166,7 +167,7 @@ footer { visibility: hidden; }
                        background: linear-gradient(90deg, #FFFFFF, rgba(255,255,255,.75)); }
 
 /* ---------- Summary tiles (frosted glass) ---------- */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
          gap: .8rem; margin: .2rem 0 .6rem; }
 .tile {
   display: flex; gap: .8rem; align-items: center; padding: .85rem 1rem; border-radius: 18px;
@@ -257,6 +258,23 @@ footer { visibility: hidden; }
                   background: #fff; padding: 0 .25rem; font-size: 1.5rem; }
 .route-line .mi.rot { transform: translate(-50%, -55%) rotate(90deg); }
 
+/* ---------- Badges ---------- */
+.bdgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+        gap: .8rem; margin: .3rem 0 1.1rem; }
+.bdg { background: #fff; border: 1px solid #E6E9F2; border-radius: 18px; padding: 1rem .8rem;
+       text-align: center; box-shadow: 0 6px 18px rgba(30,41,59,.06);
+       transition: transform .2s ease, box-shadow .2s ease; }
+.bdg:hover { transform: translateY(-4px) rotate(-1deg); box-shadow: 0 14px 28px rgba(__ARGB__,.18); }
+.bdg .bubble { margin: 0 auto .6rem; width: 3.4rem; height: 3.4rem; border-radius: 50%; }
+.bdg .bubble .mi { font-size: 1.8rem; }
+.bdg-name { font-family: 'Poppins', sans-serif; font-weight: 700; color: #1E293B; font-size: .98rem; }
+.bdg-how { color: #64748B; font-size: .78rem; margin-top: .2rem; line-height: 1.35; }
+.bdg-tag { display: inline-block; margin-top: .5rem; font-size: .66rem; font-weight: 700;
+           letter-spacing: .06em; padding: .15rem .55rem; border-radius: 999px;
+           background: rgba(__ARGB__,.14); color: __ATEXT__; }
+.bdg.locked { opacity: .55; filter: grayscale(.9); }
+.bdg.locked .bdg-tag { background: #F1F5F9; color: #64748B; }
+
 /* ---------- Section titles and empty states ---------- */
 .section { display: flex; align-items: center; gap: .75rem; margin: .5rem 0 .9rem; }
 .section-title { font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 1.28rem; color: #1E293B; }
@@ -319,8 +337,9 @@ button[kind="primary"]:active, button[kind="primaryFormSubmit"]:active,
 }
 [data-testid="stAlert"] { border-radius: 14px; }
 [data-testid="stForm"] { border-radius: 18px; background: #fff; border: 1px solid #E6E9F2; }
+[data-testid="stImage"] img { border-radius: 12px; }
 
-/* ---------- Tool picker (radio as pills) ---------- */
+/* ---------- Pill pickers (radio buttons) ---------- */
 [data-testid="stRadio"] [role="radiogroup"] { gap: .4rem; flex-wrap: wrap; }
 [data-testid="stRadio"] [role="radiogroup"] > label {
   background: #fff; border: 1px solid #E2E8F0; padding: .4rem .85rem;
@@ -343,11 +362,77 @@ button[kind="primary"]:active, button[kind="primaryFormSubmit"]:active,
 @media (max-width: 640px) {
   .block-container { padding-top: 1rem; }
   .hero { padding: 1.3rem 1.2rem 1.2rem; border-radius: 20px; }
+  .hero.photo { min-height: 11rem; }
   .hero-title { font-size: 1.5rem; }
   .hero-plane .mi { font-size: 2.3rem; }
   .route-code { font-size: 1.15rem; }
   .route-city { max-width: 6.5rem; }
 }
+"""
+
+DARK_CSS = """
+.stApp {
+  background:
+    radial-gradient(1100px 420px at 5% -10%, rgba(__RGB__,.28) 0%, transparent 60%),
+    radial-gradient(900px 420px at 100% 0%, rgba(__ARGB__,.16) 0%, transparent 55%),
+    #0B1220 !important;
+}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+.stApp [data-testid="stWidgetLabel"] { color: #E2E8F0; }
+.stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] p { color: #94A3B8 !important; }
+.section-title, .day-title, .empty-title, .brand, .tile-value, .rc-title, .route-code,
+.db-num, .bdg-name { color: #F1F5F9 !important; }
+.section-sub, .tile-label, .day-sub, .empty-text, .brand-sub, .rc-text, .route-city,
+.db-dow, .bdg-how { color: #94A3B8 !important; }
+.tile { background: rgba(30,41,59,.72); border-color: rgba(148,163,184,.18);
+        box-shadow: 0 8px 22px rgba(0,0,0,.35); }
+.day-badge { background: #1E293B; box-shadow: 0 10px 22px rgba(0,0,0,.4), 0 3px 0 #0F172A; }
+[class*="st-key-res_"], [class*="st-key-pend_"], [class*="st-key-act_"], .bdg {
+  background: #111A2E; border-color: #1F2A44; box-shadow: 0 6px 18px rgba(0,0,0,.35);
+}
+[class*="st-key-pend_"] { background: #2A2112; }
+.rc-time { background: #1E293B; color: #CBD5E1; }
+.chip { background: #0F172A; border-color: #334155; color: #CBD5E1; }
+.chip .mi { color: #94A3B8; }
+.chip-conf { background: rgba(__RGB__,.18); border-color: rgba(__RGB__,.45); color: __SOFT__; }
+.chip-conf .mi { color: __SOFT__; }
+.route { background: linear-gradient(90deg, #0F172A, #111A2E); border-color: #334155; }
+.route-line { border-top-color: #475569; }
+.route-line .mi { background: #111A2E; }
+.empty { background: rgba(17,26,46,.85); border-color: rgba(__RGB__,.45); }
+.badge-review { background: rgba(245,158,11,.18); color: #FCD34D; }
+.day-today { background: rgba(__ARGB__,.24); }
+.bdg.locked .bdg-tag { background: #1E293B; color: #94A3B8; }
+.stTabs [data-baseweb="tab-list"] { background: #111A2E; border-color: #1F2A44; }
+.stTabs [data-baseweb="tab"] { color: #CBD5E1; }
+.stTabs [data-baseweb="tab"]:hover { background: #1E293B; }
+[data-testid="stSidebar"] { background: #0F172A; border-right-color: #1F2A44; }
+[data-testid="stChatMessage"], [data-testid="stForm"] { background: #111A2E; border-color: #1F2A44; }
+[data-testid="stExpander"] details { background: #0F172A; border-color: #1F2A44; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: #E2E8F0; }
+[data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"],
+[data-baseweb="select"] > div, [data-testid="stChatInput"] > div {
+  background: #0F172A !important; border-color: #334155 !important;
+}
+[data-baseweb="input"] input, [data-baseweb="textarea"] textarea,
+[data-baseweb="select"] div, [data-testid="stChatInput"] textarea {
+  color: #E2E8F0 !important; -webkit-text-fill-color: #E2E8F0;
+}
+input::placeholder, textarea::placeholder { color: #64748B !important; -webkit-text-fill-color: #64748B; }
+[data-testid="stBottom"] > div { background: #0B1220 !important; }
+[data-testid="stFileUploaderDropzone"] { background: #0F172A; border-color: #334155; }
+button[kind="secondary"], button[kind="secondaryFormSubmit"],
+[data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-secondaryFormSubmit"],
+[data-testid="stDownloadButton"] button, [data-testid="stLinkButton"] a {
+  background: #111A2E !important; color: #E2E8F0 !important; border-color: #334155 !important;
+}
+[data-testid="stRadio"] [role="radiogroup"] > label { background: #111A2E; border-color: #334155; }
+[data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) { background: rgba(__ARGB__,.18); }
+[data-baseweb="popover"] ul, [data-baseweb="menu"] { background: #111A2E !important; }
+[data-baseweb="popover"] li { color: #E2E8F0 !important; }
+[data-testid="stCode"] pre, [data-testid="stCode"] code { background: #0F172A !important; color: #E2E8F0 !important; }
+header[data-testid="stHeader"] button { color: #E2E8F0 !important; }
+hr { border-color: #1F2A44 !important; }
 """
 
 ANIM_CSS = """
@@ -370,10 +455,10 @@ ANIM_CSS = """
   background: linear-gradient(90deg, transparent, rgba(255,255,255,.9), transparent);
   animation: shine 2.8s ease-in-out infinite;
 }
-.tile, .day, [class*="st-key-res_"], [class*="st-key-pend_"], [class*="st-key-act_"] {
+.tile, .day, .bdg, [class*="st-key-res_"], [class*="st-key-pend_"], [class*="st-key-act_"] {
   animation: rise .5s ease both;
 }
-.empty .bubble { animation: bob 3s ease-in-out infinite; }
+.empty .bubble, .bdg:not(.locked) .bubble { animation: bob 3.2s ease-in-out infinite; }
 .pulse { animation: pulse 1.8s infinite; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
@@ -392,9 +477,13 @@ def _type_rules():
                    for t, c in TYPE_COLORS.items())
 
 
-def apply_theme():
+def apply_theme(dark=False):
     """Load fonts, icons, styles and animations. Call once, after st.set_page_config."""
-    css = _fill(BASE_CSS) + _type_rules() + (_fill(ANIM_CSS) if ANIMATIONS else "")
+    css = _fill(BASE_CSS) + _type_rules()
+    if dark:
+        css += _fill(DARK_CSS)
+    if ANIMATIONS:
+        css += _fill(ANIM_CSS)
     st.markdown("<style>" + css + "</style>", unsafe_allow_html=True)
 
 
@@ -402,6 +491,18 @@ def esc(s):
     """Make text safe to put inside HTML (also removes line breaks and $ signs)."""
     text = html.escape(str(s if s is not None else ""))
     return text.replace("\n", " ").replace("\r", " ").replace("$", "&#36;")
+
+
+def _safe_url(url):
+    """Only allow plain web links in image backgrounds."""
+    url = str(url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        return ""
+    url = (url.replace("(", "%28").replace(")", "%29").replace("'", "%27")
+              .replace('"', "%22").replace(" ", "%20").replace("$", "%24"))
+    if re.search(r"[<>\\\s]", url):
+        return ""
+    return html.escape(url, quote=True)
 
 
 def icon(name, extra=""):
@@ -448,18 +549,26 @@ def _route(location):
     return ends
 
 
-def hero(title, subtitle="", chips=(), progress=None):
-    """Big banner. progress = (percent 0-100, label) or None."""
+def hero(title, subtitle="", chips=(), progress=None, cover=None):
+    """Big banner. progress = (percent 0-100, label) or None. cover = photo link or None."""
     chip_html = "".join(f'<span class="hero-chip">{esc(c)}</span>' for c in chips if c)
     prog = ""
     if progress is not None:
         pct = max(0, min(100, int(progress[0])))
         prog = (f'<div class="hero-progress-label">{esc(progress[1])}</div>'
                 f'<div class="hero-progress"><div style="width:{pct}%"></div></div>')
-    _show(f'<div class="hero"><div class="hero-plane">{icon("flight")}</div>'
+    url = _safe_url(cover)
+    cls, style, credit = "hero", "", ""
+    if url:
+        cls += " photo"
+        style = (f' style="background-image:linear-gradient(115deg, rgba(15,23,42,.82) 0%, '
+                 f'rgba({PALETTE["rgb"]},.55) 55%, rgba(15,23,42,.20) 100%), url(\'{url}\');"')
+        if "wikimedia" in url or "wikipedia" in url:
+            credit = '<div class="hero-credit">Photo: Wikimedia Commons</div>'
+    _show(f'<div class="{cls}"{style}><div class="hero-plane">{icon("flight")}</div>'
           f'<div class="hero-inner"><div class="hero-title">{esc(title)}</div>'
           f'<div class="hero-sub">{esc(subtitle)}</div>'
-          f'<div class="hero-chips">{chip_html}</div>{prog}</div></div>')
+          f'<div class="hero-chips">{chip_html}</div>{prog}</div>{credit}</div>')
 
 
 def stat_tiles(tiles):
@@ -469,6 +578,18 @@ def stat_tiles(tiles):
         f'<div class="tile-label">{esc(l)}</div><div class="tile-value">{esc(v)}</div>'
         f'</div></div>' for n, (i, l, v) in enumerate(tiles))
     _show(f'<div class="tiles">{inner}</div>')
+
+
+def badge_grid(items):
+    """items: list of (icon, name, how to earn, earned?)"""
+    cards = ""
+    for symbol, name, how, ok in items:
+        tag = ('<span class="bdg-tag">✓ EARNED</span>' if ok
+               else '<span class="bdg-tag">🔒 LOCKED</span>')
+        cards += (f'<div class="bdg{"" if ok else " locked"}">{_bubble(symbol, accent=ok)}'
+                  f'<div class="bdg-name">{esc(name)}</div>'
+                  f'<div class="bdg-how">{esc(how)}</div>{tag}</div>')
+    _show(f'<div class="bdgs">{cards}</div>')
 
 
 def day_header(d, sub="", is_today=False):
