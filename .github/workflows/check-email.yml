@@ -1,9 +1,7 @@
 name: Check travel inbox
 
 on:
-  schedule:
-    - cron: "*/30 * * * *"   # every 30 minutes
-  workflow_dispatch:          # adds a "Run workflow" button for manual runs
+  workflow_dispatch:          # manual only (no schedule)
 
 jobs:
   check:
@@ -14,7 +12,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install anthropic supabase python-docx
+      - run: pip install anthropic supabase python-docx tzdata
       - run: python check_email.py
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -22,3 +20,4 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
           EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          APP_TIMEZONE: ${{ secrets.APP_TIMEZONE }}
