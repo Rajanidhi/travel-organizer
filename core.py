@@ -1,6 +1,6 @@
 # ============================================================
 #  core.py - the "engine" of the Travel Organizer (version 3.5).
-#  Used by app.py (the website) and check_email.py.
+#  Used by app.py (the website), digest.py and check_email.py.
 #  You normally never need to edit this file.
 # ============================================================
 import base64
