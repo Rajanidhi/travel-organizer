@@ -4,6 +4,7 @@ supabase
 python-docx
 pandas
 pydeck
+plotly
 fpdf2
 openpyxl
 tzdata
