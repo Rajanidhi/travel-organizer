@@ -1,20 +1,30 @@
 # ============================================================
-#  TRAVEL ORGANIZER v5 - the website (icons, 3D and animation).
-#  The "engine" is in core.py, the design is in ui.py
+#  TRAVEL ORGANIZER v6.2 - complete version.
+#  Engine: core.py · Design: ui.py · Stats/photos: extras.py ·
+#  Morning digest: digest.py
 # ============================================================
 import json
 from datetime import datetime, time, timedelta, timezone
 from urllib.parse import quote_plus
 
 import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 
 import core
+import digest
+import extras
 import ui
 
 st.set_page_config(page_title="Travel Organizer", page_icon="✈️", layout="wide")
-ui.apply_theme()
+
+# ----- Dark mode (remembered in the page link as ?mode=dark) -----
+if "dark_mode" not in st.session_state:
+    st.session_state.dark_mode = st.query_params.get("mode") == "dark"
+DARK = bool(st.session_state.dark_mode)
+ui.apply_theme(dark=DARK)
 
 CALENDAR_HELP = """
 **Google Calendar (on a computer):**
@@ -66,6 +76,14 @@ def forecast_for(lat, lon):
         return {}
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def lifetime_stats():
+    try:
+        return extras.lifetime()
+    except Exception:
+        return {"trips": 0, "bookings": 0, "flights": 0, "km": 0, "places": 0}
+
+
 with st.spinner("📧 Checking the trip inbox for new emails…"):
     inbox_result = auto_check_inbox()
 
@@ -73,6 +91,24 @@ with st.spinner("📧 Checking the trip inbox for new emails…"):
 # ---------- Small helpers ----------
 def icon_for(r):
     return core.TYPE_ICONS.get((r.get("type") or "other").lower(), "📌")
+
+
+def style_fig(fig, height=320):
+    """Make a plotly chart match the app (transparent, themed text)."""
+    grid = "#1F2A44" if DARK else "#E2E8F0"
+    fig.update_layout(height=height, margin=dict(l=10, r=10, t=10, b=10),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(family="Inter, sans-serif",
+                                color="#E2E8F0" if DARK else "#334155"),
+                      legend=dict(orientation="h", y=-0.2, title_text=""))
+    fig.update_xaxes(gridcolor=grid, zeroline=False, title_text="")
+    fig.update_yaxes(gridcolor=grid, zeroline=False, title_text="")
+    return fig
+
+
+def show_chart(fig, key):
+    st.plotly_chart(fig, use_container_width=True, theme=None,
+                    config={"displayModeBar": False}, key=key)
 
 
 def edit_form(r, approve=False):
@@ -113,6 +149,47 @@ def edit_form(r, approve=False):
                 st.error(f"Could not save: {e}")
             if ok:
                 st.rerun()
+
+
+def cover_photo_controls(trip, places):
+    """Sidebar controls to find, set or remove the trip's cover photo."""
+    tid = trip["id"]
+    st.caption("A photo of your destination at the top of the page (free, from Wikipedia).")
+    default = extras.city_of(extras.main_destination(places)) if places else ""
+    query = st.text_input("Place", value=default, key=f"cover_q_{tid}",
+                          placeholder="e.g. Paris")
+    results_key = f"cover_results_{tid}"
+    if st.button("🔍 Find photos", key=f"cover_find_{tid}", use_container_width=True):
+        try:
+            with st.spinner("Searching for photos…"):
+                st.session_state[results_key] = extras.find_cover_photos(query)
+            if not st.session_state[results_key]:
+                st.info("No photos found. Try another place name, e.g. 'Paris skyline'.")
+        except Exception as e:
+            st.error(f"Couldn't search for photos: {e}")
+    for i, url in enumerate(st.session_state.get(results_key, [])):
+        st.image(url)
+        if st.button("✅ Use this photo", key=f"cover_use_{tid}_{i}", use_container_width=True):
+            try:
+                extras.set_trip_cover(tid, url)
+                st.session_state.pop(results_key, None)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Couldn't save the photo: {e}")
+    link = st.text_input("…or paste an image link", key=f"cover_link_{tid}",
+                         placeholder="https://…")
+    c1, c2 = st.columns(2)
+    if c1.button("Use link", key=f"cover_link_btn_{tid}", disabled=not link.strip(),
+                 use_container_width=True):
+        try:
+            extras.set_trip_cover(tid, link)
+            st.rerun()
+        except Exception as e:
+            st.error(str(e))
+    if trip.get("cover_url") and c2.button("Remove", key=f"cover_rm_{tid}",
+                                           use_container_width=True):
+        extras.set_trip_cover(tid, None)
+        st.rerun()
 
 
 def trip_tiles(rows):
@@ -180,8 +257,54 @@ def weather_line(day, places, today):
             f"{round(fc['tmin'])}°C{rain} · {p[2]}")
 
 
+def globe_figure(df):
+    """A 3D globe of the route that can be dragged and spun."""
+    line_hex, dot_hex = ui.PALETTE["c2"], ui.PALETTE["a1"]
+    fig = go.Figure()
+    if len(df) > 1:
+        fig.add_trace(go.Scattergeo(lon=df["lon"], lat=df["lat"], mode="lines",
+                                    line=dict(width=3, color=line_hex), hoverinfo="skip"))
+    fig.add_trace(go.Scattergeo(
+        lon=df["lon"], lat=df["lat"], mode="markers+text", text=df["num"],
+        textfont=dict(color="white", size=11, family="Inter, sans-serif"),
+        marker=dict(size=20, color=dot_hex, line=dict(width=2, color="white")),
+        customdata=df["label"] + "<br>" + df["when"] + "<br>" + df["where"],
+        hovertemplate="%{customdata}<extra></extra>"))
+    lon0, lat0 = float(df["lon"].mean()), float(df["lat"].mean())
+    if DARK:
+        land, ocean, border, grid = "#1E293B", "#0B1220", "#334155", "rgba(148,163,184,.15)"
+    else:
+        land, ocean, border, grid = "#E8F5F1", "#D6ECF8", "#B6C6D4", "rgba(100,116,139,.18)"
+    fig.update_geos(projection_type="orthographic",
+                    projection_rotation=dict(lon=lon0, lat=lat0, roll=0),
+                    showland=True, landcolor=land, showocean=True, oceancolor=ocean,
+                    showcountries=True, countrycolor=border, showcoastlines=True,
+                    coastlinecolor=border, showlakes=False, showframe=False,
+                    bgcolor="rgba(0,0,0,0)",
+                    lataxis_showgrid=True, lataxis_gridcolor=grid,
+                    lonaxis_showgrid=True, lonaxis_gridcolor=grid)
+    fig.frames = [go.Frame(name=str(k), layout=dict(geo=dict(projection=dict(rotation=dict(
+        lon=((lon0 + k * 5 + 180) % 360) - 180, lat=lat0, roll=0))))) for k in range(1, 73)]
+    btn_bg = "#111A2E" if DARK else "#FFFFFF"
+    fig.update_layout(
+        height=560, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)",
+        showlegend=False,
+        updatemenus=[dict(
+            type="buttons", direction="left", x=0.02, y=0.03, xanchor="left", yanchor="bottom",
+            bgcolor=btn_bg, bordercolor=border, font=dict(color="#E2E8F0" if DARK else "#334155"),
+            buttons=[
+                dict(label="▶ Spin", method="animate",
+                     args=[None, dict(frame=dict(duration=50, redraw=True),
+                                      transition=dict(duration=0), fromcurrent=True,
+                                      mode="immediate")]),
+                dict(label="⏸ Stop", method="animate",
+                     args=[[None], dict(frame=dict(duration=0, redraw=False),
+                                        transition=dict(duration=0), mode="immediate")])])])
+    return fig
+
+
 # ============================================================
-#  SIDEBAR: trips + backup
+#  SIDEBAR (part 1): dark mode + choose / create trips
 # ============================================================
 trips = core.load_trips()
 trip_names = {t["id"]: t["name"] for t in trips}
@@ -189,6 +312,12 @@ trip = None
 
 with st.sidebar:
     ui.sidebar_brand()
+    st.toggle(":material/dark_mode: Dark mode", key="dark_mode")
+    if st.session_state.dark_mode:
+        st.query_params["mode"] = "dark"
+    elif "mode" in st.query_params:
+        del st.query_params["mode"]
+
     if trips:
         ids = [t["id"] for t in trips]
         qp = st.query_params.get("trip", "")
@@ -210,14 +339,36 @@ with st.sidebar:
                 else:
                     st.error("Please type a name.")
 
-    if trip:
-        with st.expander(":material/delete: Delete this trip"):
-            st.warning("This permanently deletes the trip and ALL its reservations.")
-            sure = st.checkbox(f"Yes, delete '{trip['name']}'")
-            if st.button("Delete trip", disabled=not sure):
-                core.delete_trip(trip["id"])
-                st.query_params.clear()
-                st.rerun()
+if not trip:
+    ui.hero("Travel Organizer", "All your bookings, organized day by day.")
+    ui.empty("luggage", "Create your first trip",
+             "Use the sidebar on the left (on a phone, tap the > arrow at the top-left).")
+    st.stop()
+
+trip_id = trip["id"]
+all_rows = core.load_reservations(trip_id)
+pending = [r for r in all_rows if r.get("status") == core.PENDING]
+rows = [r for r in all_rows if r.get("status") != core.PENDING]
+other_trips = [t for t in trips if t["id"] != trip_id]
+trip_place_list = core.trip_places(rows)
+
+# ============================================================
+#  SIDEBAR (part 2): cover photo, morning digest, delete trip, backup
+# ============================================================
+with st.sidebar:
+    with st.expander(":material/image: Cover photo"):
+        cover_photo_controls(trip, trip_place_list)
+
+    with st.expander(":material/mark_email_read: Morning digest"):
+        digest.controls(trip, rows, len(pending))
+
+    with st.expander(":material/delete: Delete this trip"):
+        st.warning("This permanently deletes the trip and ALL its reservations.")
+        sure = st.checkbox(f"Yes, delete '{trip['name']}'")
+        if st.button("Delete trip", disabled=not sure):
+            core.delete_trip(trip["id"])
+            st.query_params.clear()
+            st.rerun()
 
     st.divider()
     with st.expander(":material/backup: Backup all data"):
@@ -232,20 +383,7 @@ with st.sidebar:
                 file_name=f"travel-backup-{core.today_local().isoformat()}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-if not trip:
-    ui.hero("Travel Organizer", "All your bookings, organized day by day.")
-    ui.empty("luggage", "Create your first trip",
-             "Use the sidebar on the left (on a phone, tap the > arrow at the top-left).")
-    st.stop()
-
-trip_id = trip["id"]
-all_rows = core.load_reservations(trip_id)
-pending = [r for r in all_rows if r.get("status") == core.PENDING]
-rows = [r for r in all_rows if r.get("status") != core.PENDING]
-other_trips = [t for t in trips if t["id"] != trip_id]
-trip_place_list = core.trip_places(rows)
-
-# ----- Banner with trip progress -----
+# ----- Banner with trip progress and cover photo -----
 dated_rows = [r for r in rows if core.parse_date(r.get("start_date"))]
 chips, progress = [], None
 if dated_rows:
@@ -272,20 +410,21 @@ if trip_place_list:
     chips.append("📍 " + " · ".join(names) + (" …" if len(trip_place_list) > 3 else ""))
 if pending:
     chips.append(f"📥 {len(pending)} to review")
-ui.hero(trip["name"], subtitle, chips, progress)
+if trip.get("digest_enabled"):
+    chips.append("📨 Morning digest on")
+ui.hero(trip["name"], subtitle, chips, progress, cover=trip.get("cover_url"))
 
 itin_label = (f":material/event_note: Itinerary ({len(pending)} to review)" if pending
               else ":material/event_note: Itinerary")
-tab_itin, tab_add, tab_map, tab_chat, tab_ai, tab_email = st.tabs(
+tab_itin, tab_add, tab_map, tab_chat, tab_ai, tab_stats, tab_email = st.tabs(
     [itin_label, ":material/add_circle: Add", ":material/map: Map", ":material/forum: Chat",
-     ":material/auto_awesome: Assistant", ":material/mail: Inbox"])
+     ":material/auto_awesome: Assistant", ":material/insights: Stats", ":material/mail: Inbox"])
 
 
 # ============================================================
 #  TAB 1: ITINERARY
 # ============================================================
 with tab_itin:
-    # ----- Reservations waiting for review -----
     if pending:
         ui.section("Needs your review",
                    f"{len(pending)} booking(s) from emails. They stay out of the itinerary, "
@@ -312,7 +451,6 @@ with tab_itin:
                     edit_form(r, approve=True)
         st.divider()
 
-    # ----- Summary tiles + downloads -----
     hide_past = False
     if rows:
         trip_tiles(rows)
@@ -335,7 +473,6 @@ with tab_itin:
                  "Add a booking in the Add tab, or forward a confirmation email "
                  "(see the Inbox tab).")
 
-    # ----- Day-by-day list -----
     today = core.today_local()
     today_str = today.isoformat()
     places = core.day_places(rows)
@@ -490,7 +627,7 @@ with tab_add:
 
 
 # ============================================================
-#  TAB 3: MAP (3D arcs, numbered stops; colours follow the theme)
+#  TAB 3: MAP + GLOBE
 # ============================================================
 def pick_zoom(spread):
     for limit, zoom in [(100, 1), (40, 2), (15, 3), (5, 5), (1, 7)]:
@@ -518,7 +655,6 @@ with tab_map:
         ui.empty("travel_explore", "Nothing on the map yet",
                  "Add bookings with a location to see your route.")
     else:
-        view_3d = st.toggle(":material/3d_rotation: 3D view", value=True, key="map3d")
         df = pd.DataFrame([{
             "num": str(i + 1),
             "lat": float(r["latitude"]), "lon": float(r["longitude"]),
@@ -526,35 +662,45 @@ with tab_map:
             "when": f"{r.get('start_date') or ''} {r.get('start_time') or ''}".strip(),
             "where": r.get("location") or "",
         } for i, r in enumerate(points)])
-        layers = []
-        if len(df) > 1:
-            segments = pd.DataFrame([{
-                "start": [df.lon[i], df.lat[i]], "end": [df.lon[i + 1], df.lat[i + 1]]}
-                for i in range(len(df) - 1)])
-            if view_3d:
-                layers.append(pdk.Layer("ArcLayer", data=segments,
-                                        get_source_position="start", get_target_position="end",
-                                        get_source_color=ui.MAP_LINE, get_target_color=ui.MAP_DOT,
-                                        get_width=5))
-            else:
-                layers.append(pdk.Layer("LineLayer", data=segments,
-                                        get_source_position="start", get_target_position="end",
-                                        get_color=ui.MAP_LINE, get_width=4))
-        layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
-                                get_fill_color=ui.MAP_DOT, get_radius=30000,
-                                radius_min_pixels=11, radius_max_pixels=28, pickable=True,
-                                stroked=True, get_line_color=[255, 255, 255],
-                                line_width_min_pixels=2))
-        layers.append(pdk.Layer("TextLayer", data=df, get_position="[lon, lat]",
-                                get_text="num", get_size=13, get_color=[255, 255, 255, 255]))
-        spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
-        view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
-                             zoom=pick_zoom(spread), pitch=45 if view_3d else 0,
-                             bearing=-12 if view_3d else 0)
-        st.pydeck_chart(pdk.Deck(map_style=None, initial_view_state=view, layers=layers,
-                                 tooltip={"text": "{num}. {label}\n{when}\n{where}"}))
-        st.caption("Numbers = order of travel. Drag with two fingers (or right-click and drag) "
-                   "to tilt and turn the map. Positions are approximate.")
+
+        view_mode = st.radio("View", ["🗺️ Map", "🌍 Globe"], horizontal=True,
+                             key="map_view", label_visibility="collapsed")
+        if view_mode == "🌍 Globe":
+            show_chart(globe_figure(df), "globe")
+            st.caption("Drag to turn the globe · press ▶ Spin for a full turn · "
+                       "numbers = order of travel.")
+        else:
+            view_3d = st.toggle(":material/3d_rotation: 3D view", value=True, key="map3d")
+            layers = []
+            if len(df) > 1:
+                segments = pd.DataFrame([{
+                    "start": [df.lon[i], df.lat[i]], "end": [df.lon[i + 1], df.lat[i + 1]]}
+                    for i in range(len(df) - 1)])
+                if view_3d:
+                    layers.append(pdk.Layer("ArcLayer", data=segments,
+                                            get_source_position="start", get_target_position="end",
+                                            get_source_color=ui.MAP_LINE,
+                                            get_target_color=ui.MAP_DOT, get_width=5))
+                else:
+                    layers.append(pdk.Layer("LineLayer", data=segments,
+                                            get_source_position="start", get_target_position="end",
+                                            get_color=ui.MAP_LINE, get_width=4))
+            layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
+                                    get_fill_color=ui.MAP_DOT, get_radius=30000,
+                                    radius_min_pixels=11, radius_max_pixels=28, pickable=True,
+                                    stroked=True, get_line_color=[255, 255, 255],
+                                    line_width_min_pixels=2))
+            layers.append(pdk.Layer("TextLayer", data=df, get_position="[lon, lat]",
+                                    get_text="num", get_size=13, get_color=[255, 255, 255, 255]))
+            spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
+            view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
+                                 zoom=pick_zoom(spread), pitch=45 if view_3d else 0,
+                                 bearing=-12 if view_3d else 0)
+            st.pydeck_chart(pdk.Deck(map_style="dark" if DARK else None,
+                                     initial_view_state=view, layers=layers,
+                                     tooltip={"text": "{num}. {label}\n{when}\n{where}"}))
+            st.caption("Numbers = order of travel. Drag with two fingers (or right-click and "
+                       "drag) to tilt and turn the map. Positions are approximate.")
         st.dataframe(df[["num", "when", "label", "where"]].rename(
             columns={"num": "Stop", "when": "When", "label": "What", "where": "Where"}),
             hide_index=True)
@@ -845,7 +991,6 @@ with tab_ai:
                 st.caption("⚠️ Always confirm visa and entry rules on the official "
                            "government website. They change often.")
 
-        # ----- From "Fill the gaps": jump to the full list for an area -----
         if kind == "gaps":
             st.divider()
             ui.section("Want to see all suggestions for an area?",
@@ -862,7 +1007,94 @@ with tab_ai:
 
 
 # ============================================================
-#  TAB 6: EMAIL INBOX
+#  TAB 6: STATS + BADGES (free, no Claude)
+# ============================================================
+with tab_stats:
+    ui.section("Trip stats", "Numbers, badges and charts for this trip.", "insights")
+    if not rows:
+        ui.empty("insights", "No stats yet", "Add (and approve) some bookings first.")
+    else:
+        s = extras.trip_stats(rows)
+        ui.stat_tiles([
+            ("calendar_month", "Days", f"{s['days']}"),
+            ("confirmation_number", "Bookings", f"{s['bookings']}"),
+            ("location_city", "Places", f"{s['places']}"),
+            ("route", "Distance", f"{s['km']:,.0f} km"),
+            ("hotel", "Hotel nights", f"{s['nights']}"),
+        ])
+        st.caption("Distance is measured in straight lines between your stops, so it's approximate.")
+
+        earned = extras.badges(s)
+        n_ok = sum(1 for b in earned if b[3])
+        ui.section(f"Badges · {n_ok} of {len(earned)} earned",
+                   "Collect them by planning more adventures.", "military_tech")
+        ui.badge_grid(earned)
+
+        ui.section("Charts", "", "bar_chart")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Bookings by type**")
+            tdf = pd.DataFrame([{"type": t, "count": c} for t, c in s["types"].items()])
+            fig = px.pie(tdf, names="type", values="count", hole=.55, color="type",
+                         color_discrete_map=ui.TYPE_COLORS)
+            fig.update_traces(textinfo="label+value",
+                              marker=dict(line=dict(color="#0B1220" if DARK else "#FFFFFF",
+                                                    width=2)))
+            show_chart(style_fig(fig), "chart_types")
+        with c2:
+            st.markdown("**Bookings per day**")
+            per_day = [{"day": str(r["start_date"])[:10], "type": ui.type_of(r)}
+                       for r in rows if core.parse_date(r.get("start_date"))]
+            if per_day:
+                ddf = (pd.DataFrame(per_day).groupby(["day", "type"]).size()
+                       .reset_index(name="count"))
+                ddf["day"] = pd.to_datetime(ddf["day"])
+                fig = px.bar(ddf, x="day", y="count", color="type",
+                             color_discrete_map=ui.TYPE_COLORS)
+                fig.update_layout(bargap=.35, barcornerradius=6)
+                show_chart(style_fig(fig), "chart_days")
+            else:
+                st.caption("No dated bookings yet.")
+
+        st.markdown("**Spending by category**")
+        cost = core.load_insights(trip_id).get("cost")
+        try:
+            items = json.loads(cost["content"] or "[]") if cost else []
+        except (json.JSONDecodeError, TypeError):
+            items = []
+        sdf = pd.DataFrame(items).reindex(columns=["category", "amount", "currency"])
+        sdf["amount"] = pd.to_numeric(sdf["amount"], errors="coerce")
+        sdf = sdf.dropna(subset=["amount"])
+        if sdf.empty:
+            st.caption("💡 Run **💰 Cost summary** in the Assistant tab to see your spending here.")
+        else:
+            sdf["category"] = sdf["category"].fillna("other")
+            sdf["currency"] = sdf["currency"].fillna("?").astype(str).str.upper()
+            sdf = sdf.groupby(["category", "currency"], as_index=False)["amount"].sum()
+            fig = px.bar(sdf, x="category", y="amount", color="currency", barmode="group",
+                         text_auto=".3s",
+                         color_discrete_sequence=[ui.PALETTE["a1"], ui.PALETTE["c2"],
+                                                  "#8B5CF6", "#F59E0B"])
+            fig.update_layout(bargap=.35, barcornerradius=6)
+            show_chart(style_fig(fig), "chart_cost")
+
+    life = lifetime_stats()
+    if life["bookings"]:
+        ui.section("All your trips", "Totals across every trip in the app.", "public")
+        ui.stat_tiles([
+            ("luggage", "Trips", f"{life['trips']}"),
+            ("receipt_long", "Bookings", f"{life['bookings']}"),
+            ("flight", "Flights", f"{life['flights']}"),
+            ("location_city", "Places", f"{life['places']}"),
+            ("public", "Distance", f"{life['km']:,.0f} km"),
+        ])
+        laps = life["km"] / extras.EARTH_KM
+        st.caption(f"🌍 That's {laps:.0%} of the way around the Earth." if laps < 1
+                   else f"🌍 That's {laps:.1f} times around the Earth!")
+
+
+# ============================================================
+#  TAB 7: EMAIL INBOX
 # ============================================================
 with tab_email:
     ui.section("Email Inbox", "Forward booking confirmations and they appear in your itinerary.",
