@@ -17,3 +17,5 @@ jobs:
       - run: pip install playwright
       - run: python -m playwright install --with-deps chromium
       - run: python keep_awake.py
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
