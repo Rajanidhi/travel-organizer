@@ -1,7 +1,10 @@
 # ============================================================
-#  TRAVEL ORGANIZER v6.2 - complete version.
+#  TRAVEL ORGANIZER v7 - Phase 1: faster and smoother.
 #  Engine: core.py · Design: ui.py · Stats/photos: extras.py ·
 #  Morning digest: digest.py
+#  New in v7: cached data, partial page updates (fragments),
+#  pop-up editing, pop-up messages, and the inbox check runs
+#  after the page has appeared.
 # ============================================================
 import json
 from datetime import datetime, time, timedelta, timezone
@@ -25,6 +28,33 @@ if "dark_mode" not in st.session_state:
     st.session_state.dark_mode = st.query_params.get("mode") == "dark"
 DARK = bool(st.session_state.dark_mode)
 ui.apply_theme(dark=DARK)
+
+# ----- Extra styles that make the app feel calmer -----
+SMOOTH_CSS = """
+/* Don't replay the card animations on every click */
+.tile, .day, .bdg, [class*="st-key-res_"], [class*="st-key-pend_"], [class*="st-key-act_"] {
+  animation: none !important;
+}
+/* Don't grey out the page while it updates */
+[data-stale="true"], .stale-element { opacity: 1 !important; transition: none !important; }
+/* Compact "⋯" menu button on the cards */
+[data-testid="stPopover"] button { padding: .3rem .45rem; min-height: 2.3rem; }
+[data-testid="stPopoverBody"] { border-radius: 14px; }
+div[role="dialog"] { border-radius: 20px !important; }
+"""
+DARK_EXTRA_CSS = """
+div[role="dialog"], [data-testid="stPopoverBody"] {
+  background: #111A2E !important; border: 1px solid #1F2A44 !important;
+}
+div[role="dialog"] p, div[role="dialog"] label, div[role="dialog"] li,
+div[role="dialog"] h1, div[role="dialog"] h2, div[role="dialog"] h3,
+div[role="dialog"] [data-testid="stWidgetLabel"], [data-testid="stPopoverBody"] p {
+  color: #E2E8F0 !important;
+}
+div[role="dialog"] button[aria-label="Close"] { color: #E2E8F0 !important; }
+"""
+st.markdown("<style>" + SMOOTH_CSS + (DARK_EXTRA_CSS if DARK else "") + "</style>",
+            unsafe_allow_html=True)
 
 CALENDAR_HELP = """
 **Google Calendar (on a computer):**
@@ -59,21 +89,23 @@ if not password_gate():
     st.stop()
 
 
-# ---------- Cached helpers ----------
-@st.cache_data(ttl=300, show_spinner=False)
-def auto_check_inbox():
-    try:
-        return core.check_inbox(max_emails=5, days=60)
-    except Exception as e:
-        return {"enabled": True, "processed": [], "error": str(e)}
+# ============================================================
+#  REMEMBERED (CACHED) DATA
+#  Loaded once, reused on every click, and cleared after changes.
+# ============================================================
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_rows(trip_id):
+    return core.load_reservations(trip_id)
 
 
-@st.cache_data(ttl=3 * 3600, show_spinner=False)
-def forecast_for(lat, lon):
-    try:
-        return core.fetch_forecast(lat, lon)
-    except Exception:
-        return {}
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_insights(trip_id):
+    return core.load_insights(trip_id)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_emails():
+    return core.recent_emails(20)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -84,13 +116,63 @@ def lifetime_stats():
         return {"trips": 0, "bookings": 0, "flights": 0, "km": 0, "places": 0}
 
 
-with st.spinner("📧 Checking the trip inbox for new emails…"):
-    inbox_result = auto_check_inbox()
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def forecast_for(lat, lon):
+    try:
+        return core.fetch_forecast(lat, lon)
+    except Exception:
+        return {}
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def pdf_for(name, rows_json):
+    return core.build_pdf(name, json.loads(rows_json))
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def ics_for(name, rows_json):
+    return core.build_ics(json.loads(rows_json), name)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def auto_check_inbox():
+    try:
+        result = core.check_inbox(max_emails=5, days=60)
+    except Exception as e:
+        result = {"enabled": True, "processed": [], "error": str(e)}
+    result["checked_at"] = datetime.now(timezone.utc).isoformat()
+    return result
+
+
+def invalidate():
+    """Forget remembered data so the next page load reads fresh data."""
+    for f in (cached_rows, cached_insights, cached_emails, lifetime_stats):
+        f.clear()
+
+
+def done(message, balloons=False):
+    """After a change: clear remembered data, remember a message, reload the page."""
+    invalidate()
+    st.session_state["_flash"] = (message, balloons)
+    st.rerun()
+
+
+# ----- Show the message from the last change (small pop-up in the corner) -----
+_flash = st.session_state.pop("_flash", None)
+if _flash:
+    st.toast(_flash[0])
+    if _flash[1]:
+        st.balloons()
 
 
 # ---------- Small helpers ----------
 def icon_for(r):
     return core.TYPE_ICONS.get((r.get("type") or "other").lower(), "📌")
+
+
+def saved_message(res):
+    return (f"Saved: {res['added']} new, {res['updated']} updated, "
+            f"{res['skipped']} duplicate(s) skipped")
 
 
 def style_fig(fig, height=320):
@@ -112,7 +194,7 @@ def show_chart(fig, key):
 
 
 def edit_form(r, approve=False):
-    """Form to edit one reservation."""
+    """Form to edit one reservation (shown inside the pop-up window)."""
     rid = r["id"]
     types = list(core.TYPE_ICONS)
     current = (r.get("type") or "other").lower()
@@ -134,62 +216,73 @@ def edit_form(r, approve=False):
         e_conf = c9.text_input("Confirmation #", value=r.get("confirmation_number") or "",
                                key=f"e_conf_{rid}")
         e_det = st.text_area("Details", value=r.get("details") or "", key=f"e_det_{rid}")
-        label = "💾 Save & approve" if approve else "💾 Save changes"
-        if st.form_submit_button(label, type="primary"):
-            ok = False
-            try:
-                core.update_reservation(rid, {
-                    "type": e_type, "title": e_title,
-                    "start_date": e_sd.isoformat() if e_sd else None, "start_time": e_st,
-                    "end_date": e_ed.isoformat() if e_ed else None, "end_time": e_et,
-                    "location": e_loc, "provider": e_prov,
-                    "confirmation_number": e_conf, "details": e_det}, approve=approve)
-                ok = True
-            except Exception as e:
-                st.error(f"Could not save: {e}")
-            if ok:
-                st.rerun()
+        submitted = st.form_submit_button("💾 Save & approve" if approve else "💾 Save changes",
+                                          type="primary")
+    if submitted:
+        try:
+            core.update_reservation(rid, {
+                "type": e_type, "title": e_title,
+                "start_date": e_sd.isoformat() if e_sd else None, "start_time": e_st,
+                "end_date": e_ed.isoformat() if e_ed else None, "end_time": e_et,
+                "location": e_loc, "provider": e_prov,
+                "confirmation_number": e_conf, "details": e_det}, approve=approve)
+        except Exception as e:
+            st.error(f"Could not save: {e}")
+        else:
+            done("✅ Booking saved and approved" if approve else "💾 Changes saved")
 
 
-def cover_photo_controls(trip, places):
-    """Sidebar controls to find, set or remove the trip's cover photo."""
-    tid = trip["id"]
-    st.caption("A photo of your destination at the top of the page (free, from Wikipedia).")
-    default = extras.city_of(extras.main_destination(places)) if places else ""
-    query = st.text_input("Place", value=default, key=f"cover_q_{tid}",
-                          placeholder="e.g. Paris")
-    results_key = f"cover_results_{tid}"
-    if st.button("🔍 Find photos", key=f"cover_find_{tid}", use_container_width=True):
-        try:
-            with st.spinner("Searching for photos…"):
-                st.session_state[results_key] = extras.find_cover_photos(query)
-            if not st.session_state[results_key]:
-                st.info("No photos found. Try another place name, e.g. 'Paris skyline'.")
-        except Exception as e:
-            st.error(f"Couldn't search for photos: {e}")
-    for i, url in enumerate(st.session_state.get(results_key, [])):
-        st.image(url)
-        if st.button("✅ Use this photo", key=f"cover_use_{tid}_{i}", use_container_width=True):
-            try:
-                extras.set_trip_cover(tid, url)
-                st.session_state.pop(results_key, None)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Couldn't save the photo: {e}")
-    link = st.text_input("…or paste an image link", key=f"cover_link_{tid}",
-                         placeholder="https://…")
-    c1, c2 = st.columns(2)
-    if c1.button("Use link", key=f"cover_link_btn_{tid}", disabled=not link.strip(),
-                 use_container_width=True):
-        try:
-            extras.set_trip_cover(tid, link)
-            st.rerun()
-        except Exception as e:
-            st.error(str(e))
-    if trip.get("cover_url") and c2.button("Remove", key=f"cover_rm_{tid}",
-                                           use_container_width=True):
-        extras.set_trip_cover(tid, None)
-        st.rerun()
+@st.dialog("Booking details", width="large")
+def booking_dialog(r, approve=False):
+    """Pop-up window: details, edit form and 'move to another trip'."""
+    st.markdown(ui.res_card_html(r, review=approve), unsafe_allow_html=True)
+    if r.get("details"):
+        st.markdown("**📝 Notes**")
+        st.write(r["details"])
+    if r.get("source_file"):
+        st.caption(f"Source: {r['source_file']}")
+    st.markdown("**✏️ Edit**")
+    edit_form(r, approve=approve)
+    if other_trips and not approve:
+        st.markdown("**➡️ Move to another trip**")
+        c1, c2 = st.columns([3, 1])
+        target = c1.selectbox("Move to trip", [t["id"] for t in other_trips],
+                              format_func=lambda i: trip_names[i], key=f"mvsel_{r['id']}",
+                              label_visibility="collapsed")
+        if c2.button("Move", key=f"mv_{r['id']}", use_container_width=True):
+            core.move_reservation(r["id"], target)
+            done(f"➡️ Moved to {trip_names[target]}")
+
+
+def booking_card(r):
+    """One booking in the itinerary, with a small ⋯ menu."""
+    with st.container(key=f"res_{ui.type_of(r)}_{r['id']}"):
+        c1, c2 = st.columns([12, 1])
+        c1.markdown(ui.res_card_html(r), unsafe_allow_html=True)
+        with c2.popover("⋯", use_container_width=True):
+            if st.button("✏️ Edit · details", key=f"ed_{r['id']}", use_container_width=True):
+                booking_dialog(r)
+            if st.button("🗑️ Delete", key=f"del_{r['id']}", use_container_width=True):
+                core.delete_reservation(r["id"])
+                done("🗑️ Booking deleted")
+
+
+def pending_card(r):
+    """One emailed booking waiting for review."""
+    rid = r["id"]
+    with st.container(key=f"pend_{rid}"):
+        st.markdown(ui.res_card_html(r, review=True), unsafe_allow_html=True)
+        if r.get("source_file"):
+            st.caption(f"Source: {r['source_file']}")
+        b1, b2, b3, _ = st.columns([1, 1, 1, 2])
+        if b1.button("✅ Approve", key=f"ap_{rid}", use_container_width=True):
+            core.approve_reservation(rid)
+            done("✅ Booking approved")
+        if b2.button("✏️ Edit", key=f"pe_{rid}", use_container_width=True):
+            booking_dialog(r, approve=True)
+        if b3.button("🗑️ Delete", key=f"pdel_{rid}", use_container_width=True):
+            core.delete_reservation(rid)
+            done("🗑️ Booking deleted")
 
 
 def trip_tiles(rows):
@@ -304,6 +397,72 @@ def globe_figure(df):
 
 
 # ============================================================
+#  SIDEBAR PANELS (each one updates on its own)
+# ============================================================
+@st.fragment
+def cover_photo_controls(trip, places):
+    """Find, set or remove the trip's cover photo."""
+    tid = trip["id"]
+    st.caption("A photo of your destination at the top of the page (free, from Wikipedia).")
+    default = extras.city_of(extras.main_destination(places)) if places else ""
+    query = st.text_input("Place", value=default, key=f"cover_q_{tid}",
+                          placeholder="e.g. Paris")
+    results_key = f"cover_results_{tid}"
+    if st.button("🔍 Find photos", key=f"cover_find_{tid}", use_container_width=True):
+        try:
+            with st.spinner("Searching for photos…"):
+                st.session_state[results_key] = extras.find_cover_photos(query)
+            if not st.session_state[results_key]:
+                st.info("No photos found. Try another place name, e.g. 'Paris skyline'.")
+        except Exception as e:
+            st.error(f"Couldn't search for photos: {e}")
+    for i, url in enumerate(st.session_state.get(results_key, [])):
+        st.image(url)
+        if st.button("✅ Use this photo", key=f"cover_use_{tid}_{i}", use_container_width=True):
+            try:
+                extras.set_trip_cover(tid, url)
+            except Exception as e:
+                st.error(f"Couldn't save the photo: {e}")
+            else:
+                st.session_state.pop(results_key, None)
+                done("🖼️ Cover photo updated")
+    link = st.text_input("…or paste an image link", key=f"cover_link_{tid}",
+                         placeholder="https://…")
+    c1, c2 = st.columns(2)
+    if c1.button("Use link", key=f"cover_link_btn_{tid}", disabled=not link.strip(),
+                 use_container_width=True):
+        try:
+            extras.set_trip_cover(tid, link)
+        except Exception as e:
+            st.error(str(e))
+        else:
+            done("🖼️ Cover photo updated")
+    if trip.get("cover_url") and c2.button("Remove", key=f"cover_rm_{tid}",
+                                           use_container_width=True):
+        extras.set_trip_cover(tid, None)
+        done("🖼️ Cover photo removed")
+
+
+@st.fragment
+def digest_panel(trip, rows, n_pending):
+    digest.controls(trip, rows, n_pending)
+
+
+@st.fragment
+def backup_panel():
+    st.caption("Downloads every trip and reservation as an Excel file. "
+               "Do this before each trip and keep it somewhere safe (e.g. Google Drive).")
+    if st.button("Prepare backup file"):
+        with st.spinner("Collecting your data…"):
+            st.session_state.backup = core.export_backup_excel()
+    if "backup" in st.session_state:
+        st.download_button(
+            "⬇️ Download backup (.xlsx)", st.session_state.backup,
+            file_name=f"travel-backup-{core.today_local().isoformat()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+# ============================================================
 #  SIDEBAR (part 1): dark mode + choose / create trips
 # ============================================================
 trips = core.load_trips()
@@ -335,7 +494,7 @@ with st.sidebar:
                 if new_name.strip():
                     new_trip = core.create_trip(new_name.strip())
                     st.query_params["trip"] = str(new_trip["id"])
-                    st.rerun()
+                    done(f"🧳 Trip '{new_name.strip()}' created")
                 else:
                     st.error("Please type a name.")
 
@@ -346,7 +505,7 @@ if not trip:
     st.stop()
 
 trip_id = trip["id"]
-all_rows = core.load_reservations(trip_id)
+all_rows = cached_rows(trip_id)
 pending = [r for r in all_rows if r.get("status") == core.PENDING]
 rows = [r for r in all_rows if r.get("status") != core.PENDING]
 other_trips = [t for t in trips if t["id"] != trip_id]
@@ -360,7 +519,7 @@ with st.sidebar:
         cover_photo_controls(trip, trip_place_list)
 
     with st.expander(":material/mark_email_read: Morning digest"):
-        digest.controls(trip, rows, len(pending))
+        digest_panel(trip, rows, len(pending))
 
     with st.expander(":material/delete: Delete this trip"):
         st.warning("This permanently deletes the trip and ALL its reservations.")
@@ -368,20 +527,11 @@ with st.sidebar:
         if st.button("Delete trip", disabled=not sure):
             core.delete_trip(trip["id"])
             st.query_params.clear()
-            st.rerun()
+            done("🗑️ Trip deleted")
 
     st.divider()
     with st.expander(":material/backup: Backup all data"):
-        st.caption("Downloads every trip and reservation as an Excel file. "
-                   "Do this before each trip and keep it somewhere safe (e.g. Google Drive).")
-        if st.button("Prepare backup file"):
-            with st.spinner("Collecting your data…"):
-                st.session_state.backup = core.export_backup_excel()
-        if "backup" in st.session_state:
-            st.download_button(
-                "⬇️ Download backup (.xlsx)", st.session_state.backup,
-                file_name=f"travel-backup-{core.today_local().isoformat()}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        backup_panel()
 
 # ----- Banner with trip progress and cover photo -----
 dated_rows = [r for r in rows if core.parse_date(r.get("start_date"))]
@@ -398,8 +548,8 @@ if dated_rows:
         left_days = (first_day - today_now).days
         progress = (0, f"⏳ {left_days} day" + ("" if left_days == 1 else "s") + " to go")
     elif today_now <= last_day:
-        done = (today_now - first_day).days + 1
-        progress = (done / n_days * 100, f"🌍 Day {done} of {n_days}")
+        done_days = (today_now - first_day).days + 1
+        progress = (done_days / n_days * 100, f"🌍 Day {done_days} of {n_days}")
     else:
         progress = (100, "🎉 Trip complete")
 else:
@@ -414,67 +564,22 @@ if trip.get("digest_enabled"):
     chips.append("📨 Morning digest on")
 ui.hero(trip["name"], subtitle, chips, progress, cover=trip.get("cover_url"))
 
-itin_label = (f":material/event_note: Itinerary ({len(pending)} to review)" if pending
-              else ":material/event_note: Itinerary")
+# Tab names never change, so the app stays on the tab you're using
 tab_itin, tab_add, tab_map, tab_chat, tab_ai, tab_stats, tab_email = st.tabs(
-    [itin_label, ":material/add_circle: Add", ":material/map: Map", ":material/forum: Chat",
-     ":material/auto_awesome: Assistant", ":material/insights: Stats", ":material/mail: Inbox"])
+    [":material/event_note: Itinerary", ":material/add_circle: Add", ":material/map: Map",
+     ":material/forum: Chat", ":material/auto_awesome: Assistant",
+     ":material/insights: Stats", ":material/mail: Inbox"])
 
 
 # ============================================================
 #  TAB 1: ITINERARY
 # ============================================================
-with tab_itin:
-    if pending:
-        ui.section("Needs your review",
-                   f"{len(pending)} booking(s) from emails. They stay out of the itinerary, "
-                   "calendar, map and PDF until you approve them.", "mark_email_unread")
-        if st.button("✅ Approve all", key="approve_all", type="primary"):
-            core.approve_all(trip_id)
-            st.rerun()
-        for r in pending:
-            with st.container(key=f"pend_{r['id']}"):
-                st.markdown(ui.res_card_html(r, icon_for(r), review=True),
-                            unsafe_allow_html=True)
-                if r.get("source_file"):
-                    st.caption(f"Source: {r['source_file']}")
-                b1, b2, _ = st.columns([1, 1, 3])
-                if b1.button("✅ Approve", key=f"ap_{r['id']}", use_container_width=True):
-                    core.approve_reservation(r["id"])
-                    st.rerun()
-                if b2.button("🗑️ Delete", key=f"pdel_{r['id']}", use_container_width=True):
-                    core.delete_reservation(r["id"])
-                    st.rerun()
-                with st.expander("✏️ Edit before approving"):
-                    if r.get("details"):
-                        st.caption(r["details"])
-                    edit_form(r, approve=True)
-        st.divider()
-
-    hide_past = False
-    if rows:
-        trip_tiles(rows)
-        top1, top2, top3 = st.columns([2, 1, 1])
-        hide_past = top1.toggle("Hide past days")
-        top2.download_button("📆 Calendar (.ics)", data=core.build_ics(rows, trip["name"]),
-                             file_name=f"{trip['email_code']}.ics", mime="text/calendar",
-                             use_container_width=True)
-        try:
-            pdf_bytes = core.build_pdf(trip["name"], rows)
-            top3.download_button("🖨️ Printable PDF", data=pdf_bytes,
-                                 file_name=f"{trip['email_code']}-itinerary.pdf",
-                                 mime="application/pdf", use_container_width=True)
-        except Exception as e:
-            top3.caption(f"PDF not available: {e}")
-        with st.expander("ℹ️ How to add this trip to Google / Apple / Outlook calendar"):
-            st.markdown(CALENDAR_HELP)
-    else:
-        ui.empty("luggage", "Your itinerary is empty",
-                 "Add a booking in the Add tab, or forward a confirmation email "
-                 "(see the Inbox tab).")
-
+@st.fragment
+def itinerary_days(rows):
+    """The day-by-day list (the 'Hide past days' switch only updates this part)."""
     today = core.today_local()
     today_str = today.isoformat()
+    hide_past = st.toggle("Hide past days", key="hide_past")
     places = core.day_places(rows)
     groups = {}
     for r in rows:
@@ -492,42 +597,52 @@ with tab_itin:
         n = len(groups[day])
         count = f"{n} booking" + ("" if n == 1 else "s")
         ui.day_header(d, f"{w} · {count}" if w else count, is_today=(d == today))
-
         for r in groups[day]:
-            with st.container(key=f"res_{ui.type_of(r)}_{r['id']}"):
-                c1, c2 = st.columns([12, 1])
-                c1.markdown(ui.res_card_html(r, icon_for(r)), unsafe_allow_html=True)
-                if c2.button("🗑️", key=f"del_{r['id']}", help="Delete this reservation"):
-                    core.delete_reservation(r["id"])
-                    st.rerun()
-                with st.expander("✏️ Edit · more details · move"):
-                    if r.get("details"):
-                        st.write(r["details"])
-                    if r.get("source_file"):
-                        st.caption(f"Source: {r['source_file']}")
-                    edit_form(r)
-                    if other_trips:
-                        target = st.selectbox("Move to trip", [t["id"] for t in other_trips],
-                                              format_func=lambda i: trip_names[i],
-                                              key=f"mvsel_{r['id']}")
-                        if st.button("➡️ Move", key=f"mv_{r['id']}"):
-                            core.move_reservation(r["id"], target)
-                            st.rerun()
+            booking_card(r)
     if far_days:
         st.caption("☀️ Weather forecasts appear about 2 weeks before each day.")
+
+
+with tab_itin:
+    if pending:
+        ui.section("Needs your review",
+                   f"{len(pending)} booking(s) from emails. They stay out of the itinerary, "
+                   "calendar, map and PDF until you approve them.", "mark_email_unread")
+        if st.button("✅ Approve all", key="approve_all", type="primary"):
+            core.approve_all(trip_id)
+            done(f"✅ {len(pending)} booking(s) approved")
+        for r in pending:
+            pending_card(r)
+        st.divider()
+
+    if rows:
+        trip_tiles(rows)
+        rows_json = json.dumps(rows, default=str, sort_keys=True)
+        top1, top2, top3 = st.columns([2, 1, 1])
+        top1.caption("Tip: tap **⋯** on a booking to edit, move or delete it.")
+        top2.download_button("📆 Calendar (.ics)", data=ics_for(trip["name"], rows_json),
+                             file_name=f"{trip['email_code']}.ics", mime="text/calendar",
+                             use_container_width=True)
+        try:
+            top3.download_button("🖨️ Printable PDF", data=pdf_for(trip["name"], rows_json),
+                                 file_name=f"{trip['email_code']}-itinerary.pdf",
+                                 mime="application/pdf", use_container_width=True)
+        except Exception as e:
+            top3.caption(f"PDF not available: {e}")
+        with st.expander("ℹ️ How to add this trip to Google / Apple / Outlook calendar"):
+            st.markdown(CALENDAR_HELP)
+        itinerary_days(rows)
+    else:
+        ui.empty("luggage", "Your itinerary is empty",
+                 "Add a booking in the Add tab, or forward a confirmation email "
+                 "(see the Inbox tab).")
 
 
 # ============================================================
 #  TAB 2: ADD RESERVATIONS
 # ============================================================
-def show_save_result(res):
-    st.success(f"Saved: {res['added']} new, {res['updated']} updated, "
-               f"{res['skipped']} duplicate(s) skipped. See the Itinerary tab.")
-    if res.get("added"):
-        st.balloons()
-
-
-with tab_add:
+@st.fragment
+def add_panel():
     st.info(f"New bookings are saved to **{trip['name']}**. "
             "Duplicates (same confirmation number and day) are updated instead of copied.")
     ui.section("Upload documents", "PDF, Word (.docx), text (.txt) or email (.eml) files.",
@@ -582,15 +697,16 @@ with tab_add:
                 with st.spinner("Saving and finding map locations…"):
                     res = core.save_reservations(edited.to_dict("records"),
                                                  st.session_state.review_source, target_trip)
-                del st.session_state["review_table"]
-                st.session_state.pop("review_cost", None)
-                show_save_result(res)
             except Exception as e:
                 st.error(f"Save failed: {e}")
+            else:
+                del st.session_state["review_table"]
+                st.session_state.pop("review_cost", None)
+                done(saved_message(res), balloons=res["added"] > 0)
         if col_b.button("✖️ Discard"):
             del st.session_state["review_table"]
             st.session_state.pop("review_cost", None)
-            st.rerun()
+            st.rerun(scope="fragment")
 
     st.divider()
     ui.section("Or add one manually", "", "edit_note")
@@ -608,22 +724,28 @@ with tab_add:
         m_prov = c8.text_input("Provider")
         m_conf = c9.text_input("Confirmation #")
         m_det = st.text_area("Details (tip: include the price, e.g. 'Total INR 12,500')")
-        if st.form_submit_button("➕ Add reservation", type="primary"):
-            if not m_title or not m_sd:
-                st.error("Title and start date are required.")
+        submitted = st.form_submit_button("➕ Add reservation", type="primary")
+    if submitted:
+        if not m_title or not m_sd:
+            st.error("Title and start date are required.")
+        else:
+            try:
+                res = core.save_reservations([{
+                    "type": m_type, "title": m_title, "start_date": m_sd.isoformat(),
+                    "start_time": m_st.strftime("%H:%M") if m_st else None,
+                    "end_date": m_ed.isoformat() if m_ed else None,
+                    "end_time": m_et.strftime("%H:%M") if m_et else None,
+                    "location": m_loc, "provider": m_prov,
+                    "confirmation_number": m_conf, "details": m_det,
+                }], "manual entry", trip_id)
+            except Exception as e:
+                st.error(f"Save failed: {e}")
             else:
-                try:
-                    res = core.save_reservations([{
-                        "type": m_type, "title": m_title, "start_date": m_sd.isoformat(),
-                        "start_time": m_st.strftime("%H:%M") if m_st else None,
-                        "end_date": m_ed.isoformat() if m_ed else None,
-                        "end_time": m_et.strftime("%H:%M") if m_et else None,
-                        "location": m_loc, "provider": m_prov,
-                        "confirmation_number": m_conf, "details": m_det,
-                    }], "manual entry", trip_id)
-                    show_save_result(res)
-                except Exception as e:
-                    st.error(f"Save failed: {e}")
+                done(saved_message(res), balloons=res["added"] > 0)
+
+
+with tab_add:
+    add_panel()
 
 
 # ============================================================
@@ -636,7 +758,8 @@ def pick_zoom(spread):
     return 10
 
 
-with tab_map:
+@st.fragment
+def map_panel(rows):
     ui.section("Your route", "Stops in travel order. Tap a stop for details.", "map")
     missing = [r for r in rows if r.get("location") and r.get("latitude") is None]
     if missing:
@@ -645,65 +768,69 @@ with tab_map:
             with st.spinner("Asking Claude where these places are…"):
                 try:
                     n = core.update_missing_coordinates(trip_id)
-                    st.success(f"Found {n} location(s).")
                 except Exception as e:
                     st.error(f"Could not find locations: {e}")
-            st.rerun()
+                else:
+                    done(f"📍 Found {n} location(s)")
 
     points = [r for r in rows if r.get("latitude") is not None and r.get("longitude") is not None]
     if not points:
         ui.empty("travel_explore", "Nothing on the map yet",
                  "Add bookings with a location to see your route.")
-    else:
-        df = pd.DataFrame([{
-            "num": str(i + 1),
-            "lat": float(r["latitude"]), "lon": float(r["longitude"]),
-            "label": f"{icon_for(r)} {r.get('title') or ''}",
-            "when": f"{r.get('start_date') or ''} {r.get('start_time') or ''}".strip(),
-            "where": r.get("location") or "",
-        } for i, r in enumerate(points)])
+        return
+    df = pd.DataFrame([{
+        "num": str(i + 1),
+        "lat": float(r["latitude"]), "lon": float(r["longitude"]),
+        "label": f"{icon_for(r)} {r.get('title') or ''}",
+        "when": f"{r.get('start_date') or ''} {r.get('start_time') or ''}".strip(),
+        "where": r.get("location") or "",
+    } for i, r in enumerate(points)])
 
-        view_mode = st.radio("View", ["🗺️ Map", "🌍 Globe"], horizontal=True,
-                             key="map_view", label_visibility="collapsed")
-        if view_mode == "🌍 Globe":
-            show_chart(globe_figure(df), "globe")
-            st.caption("Drag to turn the globe · press ▶ Spin for a full turn · "
-                       "numbers = order of travel.")
-        else:
-            view_3d = st.toggle(":material/3d_rotation: 3D view", value=True, key="map3d")
-            layers = []
-            if len(df) > 1:
-                segments = pd.DataFrame([{
-                    "start": [df.lon[i], df.lat[i]], "end": [df.lon[i + 1], df.lat[i + 1]]}
-                    for i in range(len(df) - 1)])
-                if view_3d:
-                    layers.append(pdk.Layer("ArcLayer", data=segments,
-                                            get_source_position="start", get_target_position="end",
-                                            get_source_color=ui.MAP_LINE,
-                                            get_target_color=ui.MAP_DOT, get_width=5))
-                else:
-                    layers.append(pdk.Layer("LineLayer", data=segments,
-                                            get_source_position="start", get_target_position="end",
-                                            get_color=ui.MAP_LINE, get_width=4))
-            layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
-                                    get_fill_color=ui.MAP_DOT, get_radius=30000,
-                                    radius_min_pixels=11, radius_max_pixels=28, pickable=True,
-                                    stroked=True, get_line_color=[255, 255, 255],
-                                    line_width_min_pixels=2))
-            layers.append(pdk.Layer("TextLayer", data=df, get_position="[lon, lat]",
-                                    get_text="num", get_size=13, get_color=[255, 255, 255, 255]))
-            spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
-            view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
-                                 zoom=pick_zoom(spread), pitch=45 if view_3d else 0,
-                                 bearing=-12 if view_3d else 0)
-            st.pydeck_chart(pdk.Deck(map_style="dark" if DARK else None,
-                                     initial_view_state=view, layers=layers,
-                                     tooltip={"text": "{num}. {label}\n{when}\n{where}"}))
-            st.caption("Numbers = order of travel. Drag with two fingers (or right-click and "
-                       "drag) to tilt and turn the map. Positions are approximate.")
-        st.dataframe(df[["num", "when", "label", "where"]].rename(
-            columns={"num": "Stop", "when": "When", "label": "What", "where": "Where"}),
-            hide_index=True)
+    view_mode = st.radio("View", ["🗺️ Map", "🌍 Globe"], horizontal=True,
+                         key="map_view", label_visibility="collapsed")
+    if view_mode == "🌍 Globe":
+        show_chart(globe_figure(df), "globe")
+        st.caption("Drag to turn the globe · press ▶ Spin for a full turn · "
+                   "numbers = order of travel.")
+    else:
+        view_3d = st.toggle(":material/3d_rotation: 3D view", value=True, key="map3d")
+        layers = []
+        if len(df) > 1:
+            segments = pd.DataFrame([{
+                "start": [df.lon[i], df.lat[i]], "end": [df.lon[i + 1], df.lat[i + 1]]}
+                for i in range(len(df) - 1)])
+            if view_3d:
+                layers.append(pdk.Layer("ArcLayer", data=segments,
+                                        get_source_position="start", get_target_position="end",
+                                        get_source_color=ui.MAP_LINE,
+                                        get_target_color=ui.MAP_DOT, get_width=5))
+            else:
+                layers.append(pdk.Layer("LineLayer", data=segments,
+                                        get_source_position="start", get_target_position="end",
+                                        get_color=ui.MAP_LINE, get_width=4))
+        layers.append(pdk.Layer("ScatterplotLayer", data=df, get_position="[lon, lat]",
+                                get_fill_color=ui.MAP_DOT, get_radius=30000,
+                                radius_min_pixels=11, radius_max_pixels=28, pickable=True,
+                                stroked=True, get_line_color=[255, 255, 255],
+                                line_width_min_pixels=2))
+        layers.append(pdk.Layer("TextLayer", data=df, get_position="[lon, lat]",
+                                get_text="num", get_size=13, get_color=[255, 255, 255, 255]))
+        spread = max(df.lat.max() - df.lat.min(), df.lon.max() - df.lon.min())
+        view = pdk.ViewState(latitude=float(df.lat.mean()), longitude=float(df.lon.mean()),
+                             zoom=pick_zoom(spread), pitch=45 if view_3d else 0,
+                             bearing=-12 if view_3d else 0)
+        st.pydeck_chart(pdk.Deck(map_style="dark" if DARK else None,
+                                 initial_view_state=view, layers=layers,
+                                 tooltip={"text": "{num}. {label}\n{when}\n{where}"}))
+        st.caption("Numbers = order of travel. Drag with two fingers (or right-click and "
+                   "drag) to tilt and turn the map. Positions are approximate.")
+    st.dataframe(df[["num", "when", "label", "where"]].rename(
+        columns={"num": "Stop", "when": "When", "label": "What", "where": "Where"}),
+        hide_index=True)
+
+
+with tab_map:
+    map_panel(rows)
 
 
 # ============================================================
@@ -821,189 +948,197 @@ def show_activities(items, store_key):
                                            key=f"ad_date_{store_key}_{n}")
                     a_time = c2.time_input("Start time (optional)", value=None,
                                            key=f"ad_time_{store_key}_{n}")
-                    if st.form_submit_button("➕ Add", type="primary"):
-                        if not a_date:
-                            st.error("Please pick a date.")
+                    submitted = st.form_submit_button("➕ Add", type="primary")
+                if submitted:
+                    if not a_date:
+                        st.error("Please pick a date.")
+                        continue
+                    end_date = end_time = None
+                    try:
+                        hours = float(a.get("duration_hours") or 0)
+                    except (TypeError, ValueError):
+                        hours = 0
+                    if a_time and hours > 0:
+                        end = datetime.combine(a_date, a_time) + timedelta(hours=hours)
+                        end_time = end.strftime("%H:%M")
+                        if end.date() != a_date:
+                            end_date = end.date().isoformat()
+                    details = " ".join(str(x) for x in [
+                        a.get("description"),
+                        f"Cost: {a['approx_cost']}." if a.get("approx_cost") else "",
+                        f"Best time: {a['best_time']}." if a.get("best_time") else "",
+                        "Book ahead!" if a.get("book_ahead") is True else "",
+                        f"Tip: {a['tip']}" if a.get("tip") else "",
+                        "(Suggested by Claude - check opening hours.)"] if x)
+                    try:
+                        res = core.save_reservations([{
+                            "type": "restaurant" if cat == "food" else "activity",
+                            "title": name, "start_date": a_date.isoformat(),
+                            "start_time": a_time.strftime("%H:%M") if a_time else None,
+                            "end_date": end_date, "end_time": end_time,
+                            "location": a.get("address") or a.get("place"),
+                            "provider": None, "confirmation_number": None,
+                            "details": details}], "Trip Assistant suggestion", trip_id)
+                    except Exception as e:
+                        st.error(f"Could not add: {e}")
+                    else:
+                        if res["added"]:
+                            done(f"🎉 '{name}' added to your itinerary", balloons=True)
+                        elif res["skipped"]:
+                            st.info("This is already in your itinerary.")
                         else:
-                            end_date = end_time = None
-                            try:
-                                hours = float(a.get("duration_hours") or 0)
-                            except (TypeError, ValueError):
-                                hours = 0
-                            if a_time and hours > 0:
-                                end = datetime.combine(a_date, a_time) + timedelta(hours=hours)
-                                end_time = end.strftime("%H:%M")
-                                if end.date() != a_date:
-                                    end_date = end.date().isoformat()
-                            details = " ".join(str(x) for x in [
-                                a.get("description"),
-                                f"Cost: {a['approx_cost']}." if a.get("approx_cost") else "",
-                                f"Best time: {a['best_time']}." if a.get("best_time") else "",
-                                "Book ahead!" if a.get("book_ahead") is True else "",
-                                f"Tip: {a['tip']}" if a.get("tip") else "",
-                                "(Suggested by Claude - check opening hours.)"] if x)
-                            try:
-                                res = core.save_reservations([{
-                                    "type": "restaurant" if cat == "food" else "activity",
-                                    "title": name, "start_date": a_date.isoformat(),
-                                    "start_time": a_time.strftime("%H:%M") if a_time else None,
-                                    "end_date": end_date, "end_time": end_time,
-                                    "location": a.get("address") or a.get("place"),
-                                    "provider": None, "confirmation_number": None,
-                                    "details": details}], "Trip Assistant suggestion", trip_id)
-                                if res["added"]:
-                                    st.success("Added! Refresh to see it in the Itinerary tab.")
-                                    st.balloons()
-                                elif res["skipped"]:
-                                    st.info("This is already in your itinerary.")
-                                else:
-                                    st.success("Updated the existing entry.")
-                            except Exception as e:
-                                st.error(f"Could not add: {e}")
+                            done("✅ Updated the existing entry")
 
 
-with tab_ai:
+@st.fragment
+def assistant_panel(rows):
+    """All Trip Assistant tools (typing and switching tools only update this part)."""
     ui.section("Trip Assistant", "Smart tools for your trip. Results are saved, so you only "
                                  "pay (a few cents) when you click Generate.", "auto_awesome")
     if not rows:
         ui.empty("smart_toy", "Nothing to work with yet", "Add (and approve) some bookings first.")
-    else:
-        choice = st.radio("Choose a tool", list(TOOLS), horizontal=True, key="tool",
-                          label_visibility="collapsed")
-        kind, description = TOOLS[choice]
-        st.caption(description)
+        return
+    choice = st.radio("Choose a tool", list(TOOLS), horizontal=True, key="tool",
+                      label_visibility="collapsed")
+    kind, description = TOOLS[choice]
+    st.caption(description)
 
-        inputs, store_key, ready = {}, kind, True
+    inputs, store_key, ready = {}, kind, True
+    if kind == "activities":
+        choices = {place_label(p): p["label"] for p in trip_place_list}
+        options = [ALL_PLACES] + list(choices) + [OTHER_PLACE]
+        if st.session_state.get("in_place") not in options:
+            st.session_state.in_place = ALL_PLACES
+        sel = st.selectbox("Where?", options, key="in_place")
+        if sel == OTHER_PLACE:
+            place = st.text_input("Type a place", key="in_place_other",
+                                  placeholder="e.g. Montmartre, Paris").strip()
+            ready = bool(place)
+        elif sel == ALL_PLACES:
+            place = "all places"
+        else:
+            place = choices[sel]
+        c1, c2 = st.columns(2)
+        inputs["notes"] = c1.text_input("Your interests", key="in_act_int",
+                                        placeholder="e.g. food, history, hidden gems")
+        inputs["travellers"] = c2.text_input("Who is travelling?", key="in_act_trav",
+                                             placeholder="e.g. 2 adults and a 6-year-old")
+        c3, c4 = st.columns(2)
+        inputs["budget"] = c3.select_slider("Budget", ["Low", "Medium", "High"],
+                                            value="Medium", key="in_budget")
+        inputs["count"] = c4.slider("How many ideas", 5, 20, 10, key="in_count",
+                                    help="Fewer ideas = lower cost.")
+        inputs["place"] = place or "all places"
+        store_key = "activities:" + (place or "all places").lower()[:80]
+    elif kind == "packing":
+        inputs["travellers"] = st.text_input("Who is travelling?", key="in_trav",
+                                             placeholder="e.g. 2 adults and a 6-year-old")
+        inputs["notes"] = st.text_input("Anything else?", key="in_pack_notes",
+                                        placeholder="e.g. trekking day, formal dinner, carry-on only")
+    elif kind == "gaps":
+        inputs["notes"] = st.text_input("Your interests", key="in_interests",
+                                        placeholder="e.g. food, museums, beaches, kid-friendly")
+    elif kind == "health":
+        facts = core.trip_facts(rows)
+        nights = facts.get("nights_without_accommodation") or []
+        if nights:
+            st.warning("🏨 Nights with no hotel booked (free check, no Claude): "
+                       + ", ".join(nights))
+        elif facts:
+            st.success("🏨 Every night of the trip has accommodation or overnight travel.")
+        inputs["passport"] = st.text_input("Passport country of the travellers", key="in_pass",
+                                           placeholder="e.g. India")
+    elif kind == "phrases":
+        inputs["languages"] = st.text_input("Languages you already speak", key="in_lang",
+                                            value="English")
+
+    saved = cached_insights(trip_id).get(store_key)
+    if st.button("🔄 Regenerate" if saved else "✨ Generate", type="primary",
+                 disabled=not ready):
+        with st.spinner("Claude is working on it… (about 20–60 seconds)"):
+            meter = []
+            try:
+                content = core.run_insight(kind, trip["name"], rows, meter=meter, **inputs)
+                core.save_insight(trip_id, store_key, content)
+                cached_insights.clear()
+                saved = {"content": content,
+                         "updated_at": datetime.now(timezone.utc).isoformat()}
+            except Exception as e:
+                st.error(f"Claude error: {e}")
+            if meter:
+                st.session_state.setdefault("last_cost", {})[store_key] = \
+                    core.meter_summary(meter)
+
+    last_cost = st.session_state.get("last_cost", {}).get(store_key)
+    if last_cost:
+        st.info("💰 Last generation: " + last_cost)
+
+    if saved:
+        st.caption(f"Generated {(saved.get('updated_at') or '')[:16].replace('T', ' ')} UTC. "
+                   "Changed your bookings since then? Click Regenerate.")
         if kind == "activities":
-            choices = {place_label(p): p["label"] for p in trip_place_list}
-            options = [ALL_PLACES] + list(choices) + [OTHER_PLACE]
-            if st.session_state.get("in_place") not in options:
-                st.session_state.in_place = ALL_PLACES
-            sel = st.selectbox("Where?", options, key="in_place")
-            if sel == OTHER_PLACE:
-                place = st.text_input("Type a place", key="in_place_other",
-                                      placeholder="e.g. Montmartre, Paris").strip()
-                ready = bool(place)
-            elif sel == ALL_PLACES:
-                place = "all places"
+            try:
+                items = json.loads(saved["content"] or "[]")
+            except json.JSONDecodeError:
+                items = []
+            show_activities(items, store_key)
+            st.caption("⚠️ Suggestions are from Claude's general knowledge. Check opening "
+                       "hours and prices before you go.")
+        elif kind == "cost":
+            try:
+                items = json.loads(saved["content"] or "[]")
+            except json.JSONDecodeError:
+                items = []
+            df = pd.DataFrame(items).reindex(
+                columns=["id", "item", "category", "amount", "currency", "note"])
+            df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+            df = df.dropna(subset=["amount"])
+            if df.empty:
+                st.info("No prices found. Add prices to the reservation details "
+                        "(e.g. 'Total INR 12,500') and regenerate.")
             else:
-                place = choices[sel]
-            c1, c2 = st.columns(2)
-            inputs["notes"] = c1.text_input("Your interests", key="in_act_int",
-                                            placeholder="e.g. food, history, hidden gems")
-            inputs["travellers"] = c2.text_input("Who is travelling?", key="in_act_trav",
-                                                 placeholder="e.g. 2 adults and a 6-year-old")
-            c3, c4 = st.columns(2)
-            inputs["budget"] = c3.select_slider("Budget", ["Low", "Medium", "High"],
-                                                value="Medium", key="in_budget")
-            inputs["count"] = c4.slider("How many ideas", 5, 20, 10, key="in_count",
-                                        help="Fewer ideas = lower cost.")
-            inputs["place"] = place or "all places"
-            store_key = "activities:" + (place or "all places").lower()[:80]
-        elif kind == "packing":
-            inputs["travellers"] = st.text_input("Who is travelling?", key="in_trav",
-                                                 placeholder="e.g. 2 adults and a 6-year-old")
-            inputs["notes"] = st.text_input("Anything else?", key="in_pack_notes",
-                                            placeholder="e.g. trekking day, formal dinner, carry-on only")
-        elif kind == "gaps":
-            inputs["notes"] = st.text_input("Your interests", key="in_interests",
-                                            placeholder="e.g. food, museums, beaches, kid-friendly")
-        elif kind == "health":
-            facts = core.trip_facts(rows)
-            nights = facts.get("nights_without_accommodation") or []
-            if nights:
-                st.warning("🏨 Nights with no hotel booked (free check, no Claude): "
-                           + ", ".join(nights))
-            elif facts:
-                st.success("🏨 Every night of the trip has accommodation or overnight travel.")
-            inputs["passport"] = st.text_input("Passport country of the travellers", key="in_pass",
-                                               placeholder="e.g. India")
-        elif kind == "phrases":
-            inputs["languages"] = st.text_input("Languages you already speak", key="in_lang",
-                                                value="English")
+                df["currency"] = df["currency"].fillna("?").astype(str).str.upper()
+                df["category"] = df["category"].fillna("other")
+                totals = df.groupby("currency")["amount"].sum()
+                ui.stat_tiles([("payments", f"Total ({cur})", f"{total:,.2f}")
+                               for cur, total in totals.items()])
+                st.subheader("By category")
+                st.dataframe(df.pivot_table(index="category", columns="currency",
+                                            values="amount", aggfunc="sum", fill_value=0))
+                st.subheader("Each booking")
+                st.dataframe(df[["item", "category", "amount", "currency", "note"]],
+                             hide_index=True)
+                unpriced = len(rows) - df["id"].nunique()
+                if unpriced > 0:
+                    st.caption(f"{unpriced} reservation(s) had no price in their details. "
+                               "Different currencies are not converted.")
+        else:
+            with st.container(border=True):
+                st.markdown(saved["content"])
+            st.download_button("⬇️ Download as text file", saved["content"],
+                               file_name=f"{trip['email_code']}-{kind}.txt",
+                               mime="text/plain")
+        if kind == "health":
+            st.caption("⚠️ Always confirm visa and entry rules on the official "
+                       "government website. They change often.")
 
-        saved = core.load_insights(trip_id).get(store_key)
-        if st.button("🔄 Regenerate" if saved else "✨ Generate", type="primary",
-                     disabled=not ready):
-            with st.spinner("Claude is working on it… (about 20–60 seconds)"):
-                meter = []
-                try:
-                    content = core.run_insight(kind, trip["name"], rows, meter=meter, **inputs)
-                    core.save_insight(trip_id, store_key, content)
-                    saved = {"content": content,
-                             "updated_at": datetime.now(timezone.utc).isoformat()}
-                except Exception as e:
-                    st.error(f"Claude error: {e}")
-                if meter:
-                    st.session_state.setdefault("last_cost", {})[store_key] = \
-                        core.meter_summary(meter)
+    if kind == "gaps":
+        st.divider()
+        ui.section("Want to see all suggestions for an area?",
+                   "Opens the Things to do tool with that place selected. Then click ✨ Generate.",
+                   "explore")
+        buttons = [(place_label(p), f"🎯 All things to do in {p['label'][:40]}")
+                   for p in trip_place_list]
+        buttons.append((ALL_PLACES, "🌍 All things to do for the whole trip"))
+        cols = st.columns(min(len(buttons), 3))
+        for i, (label, text) in enumerate(buttons):
+            cols[i % len(cols)].button(text, key=f"gap_more_{i}",
+                                       on_click=open_things_to_do, args=(label,),
+                                       use_container_width=True)
 
-        last_cost = st.session_state.get("last_cost", {}).get(store_key)
-        if last_cost:
-            st.info("💰 Last generation: " + last_cost)
 
-        if saved:
-            st.caption(f"Generated {(saved.get('updated_at') or '')[:16].replace('T', ' ')} UTC. "
-                       "Changed your bookings since then? Click Regenerate.")
-            if kind == "activities":
-                try:
-                    items = json.loads(saved["content"] or "[]")
-                except json.JSONDecodeError:
-                    items = []
-                show_activities(items, store_key)
-                st.caption("⚠️ Suggestions are from Claude's general knowledge. Check opening "
-                           "hours and prices before you go.")
-            elif kind == "cost":
-                try:
-                    items = json.loads(saved["content"] or "[]")
-                except json.JSONDecodeError:
-                    items = []
-                df = pd.DataFrame(items).reindex(
-                    columns=["id", "item", "category", "amount", "currency", "note"])
-                df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
-                df = df.dropna(subset=["amount"])
-                if df.empty:
-                    st.info("No prices found. Add prices to the reservation details "
-                            "(e.g. 'Total INR 12,500') and regenerate.")
-                else:
-                    df["currency"] = df["currency"].fillna("?").astype(str).str.upper()
-                    df["category"] = df["category"].fillna("other")
-                    totals = df.groupby("currency")["amount"].sum()
-                    ui.stat_tiles([("payments", f"Total ({cur})", f"{total:,.2f}")
-                                   for cur, total in totals.items()])
-                    st.subheader("By category")
-                    st.dataframe(df.pivot_table(index="category", columns="currency",
-                                                values="amount", aggfunc="sum", fill_value=0))
-                    st.subheader("Each booking")
-                    st.dataframe(df[["item", "category", "amount", "currency", "note"]],
-                                 hide_index=True)
-                    unpriced = len(rows) - df["id"].nunique()
-                    if unpriced > 0:
-                        st.caption(f"{unpriced} reservation(s) had no price in their details. "
-                                   "Different currencies are not converted.")
-            else:
-                with st.container(border=True):
-                    st.markdown(saved["content"])
-                st.download_button("⬇️ Download as text file", saved["content"],
-                                   file_name=f"{trip['email_code']}-{kind}.txt",
-                                   mime="text/plain")
-            if kind == "health":
-                st.caption("⚠️ Always confirm visa and entry rules on the official "
-                           "government website. They change often.")
-
-        if kind == "gaps":
-            st.divider()
-            ui.section("Want to see all suggestions for an area?",
-                       "Opens the Things to do tool with that place selected. Then click ✨ Generate.",
-                       "explore")
-            buttons = [(place_label(p), f"🎯 All things to do in {p['label'][:40]}")
-                       for p in trip_place_list]
-            buttons.append((ALL_PLACES, "🌍 All things to do for the whole trip"))
-            cols = st.columns(min(len(buttons), 3))
-            for i, (label, text) in enumerate(buttons):
-                cols[i % len(cols)].button(text, key=f"gap_more_{i}",
-                                           on_click=open_things_to_do, args=(label,),
-                                           use_container_width=True)
+with tab_ai:
+    assistant_panel(rows)
 
 
 # ============================================================
@@ -1057,7 +1192,7 @@ with tab_stats:
                 st.caption("No dated bookings yet.")
 
         st.markdown("**Spending by category**")
-        cost = core.load_insights(trip_id).get("cost")
+        cost = cached_insights(trip_id).get("cost")
         try:
             items = json.loads(cost["content"] or "[]") if cost else []
         except (json.JSONDecodeError, TypeError):
@@ -1096,6 +1231,7 @@ with tab_stats:
 # ============================================================
 #  TAB 7: EMAIL INBOX
 # ============================================================
+inbox_status = None
 with tab_email:
     ui.section("Email Inbox", "Forward booking confirmations and they appear in your itinerary.",
                "mail")
@@ -1109,23 +1245,24 @@ with tab_email:
         st.caption("Emailed bookings appear at the top of the Itinerary tab for review. "
                    "Emails to the plain inbox address (without +code) go to '📥 Unsorted emails'. "
                    "The inbox is checked when someone opens the app (at most every 5 minutes).")
-        if inbox_result.get("error"):
-            st.error(f"Couldn't check the inbox: {inbox_result['error']}")
+        inbox_status = st.empty()          # filled in at the end of the page if there's a problem
         if st.button("🔄 Check for new emails now", type="primary"):
             with st.spinner("Reading new emails… (about 10–30 seconds per email)"):
                 try:
                     res = core.check_inbox(max_emails=10, days=60)
-                    if res["processed"]:
-                        for item in res["processed"]:
-                            st.write(f"• **{item['subject']}** → {item['trip'] or '—'}: "
-                                     f"{item['status']}")
-                        st.info("Refresh the page to see them in the Itinerary tab.")
-                    else:
-                        st.info("No new emails.")
                 except Exception as e:
                     st.error(f"Couldn't check the inbox: {e}")
+                else:
+                    processed = res["processed"]
+                    if processed:
+                        with_bookings = sum(1 for p in processed
+                                            if p["status"].startswith("saved"))
+                        done(f"📧 Read {len(processed)} new email(s), "
+                             f"{with_bookings} with bookings")
+                    else:
+                        st.info("No new emails.")
         ui.section("Recently processed emails", "", "history")
-        log = core.recent_emails(20)
+        log = cached_emails()
         if log:
             st.dataframe(pd.DataFrame([{
                 "When (UTC)": (e.get("processed_at") or "")[:16].replace("T", " "),
@@ -1135,3 +1272,19 @@ with tab_email:
             } for e in log]), hide_index=True)
         else:
             ui.empty("inbox", "No emails processed yet", "Forward a booking confirmation to the address above.")
+
+
+# ============================================================
+#  AUTOMATIC INBOX CHECK - runs last, after the page is visible
+# ============================================================
+with st.spinner("📧 Checking the trip inbox for new emails…"):
+    inbox_result = auto_check_inbox()
+if inbox_result.get("error") and inbox_status is not None:
+    inbox_status.error(f"Couldn't check the inbox: {inbox_result['error']}")
+if (inbox_result.get("processed")
+        and st.session_state.get("_inbox_seen") != inbox_result.get("checked_at")):
+    st.session_state["_inbox_seen"] = inbox_result.get("checked_at")
+    new_saved = [p for p in inbox_result["processed"] if p["status"].startswith("saved")]
+    cached_emails.clear()
+    if new_saved:
+        done(f"📥 {len(new_saved)} new emailed booking(s). See 'Needs your review' in the Itinerary.")
