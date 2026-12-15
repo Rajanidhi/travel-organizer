@@ -15,6 +15,7 @@ import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 
+import chat
 import core
 import digest
 import extras
@@ -1304,7 +1305,7 @@ def page_assistant():
     choice = st.radio("Choose", options, horizontal=True, key="tool",
                       label_visibility="collapsed")
     if choice == CHAT:
-        chat_view()
+        chat.chat_view(trip, rows)
     else:
         tool_view(choice)
 
